@@ -20,6 +20,7 @@ export interface LocationSuggestion extends Coordinates {
 }
 
 interface OpenWeatherForecastItem {
+  dt: number;
   dt_txt: string;
   main: {
     temp: number;
@@ -37,6 +38,7 @@ interface OpenWeatherForecastItem {
 interface OpenWeatherForecastResponse {
   city: {
     name: string;
+    timezone?: number;
   };
   list: OpenWeatherForecastItem[];
 }
@@ -57,6 +59,8 @@ interface OpenWeatherCurrentResponse {
     speed: number;
   };
 }
+
+export class NotFoundError extends Error {}
 
 class Weather {
   city: string;
@@ -97,7 +101,6 @@ class WeatherService {
     'DC',
   ]);
   private apiKey: string;
-  private cityName = '';
 
   constructor() {
     this.apiKey = process.env.API_KEY || '';
@@ -143,7 +146,7 @@ class WeatherService {
     return cityName;
   }
 
-  private buildGeocodeQuery(cityName = this.cityName, limit = 1): string {
+  private buildGeocodeQuery(cityName: string, limit = 1): string {
     const location = this.normalizeGeocodeLocation(cityName);
 
     return `${this.baseURL}/geo/1.0/direct?q=${encodeURIComponent(
@@ -159,18 +162,24 @@ class WeatherService {
     return `${this.baseURL}/data/2.5/weather?lat=${coordinates.lat}&lon=${coordinates.lon}&units=imperial&appid=${this.apiKey}`;
   }
 
-  private async fetchLocationData(query: string): Promise<GeocodeLocation> {
-    const data = await this.fetchJson<GeocodeLocation[]>(query);
+  // The service is a shared singleton, so the city travels as an argument;
+  // a field would let concurrent requests overwrite each other's city.
+  private async fetchLocationData(cityName: string): Promise<GeocodeLocation> {
+    const data = await this.fetchJson<GeocodeLocation[]>(
+      this.buildGeocodeQuery(cityName)
+    );
 
     if (!Array.isArray(data) || data.length === 0) {
-      throw new Error(`No location found for \"${this.cityName}\".`);
+      throw new NotFoundError(`No location found for \"${cityName}\".`);
     }
 
     return data[0];
   }
 
-  private async fetchAndDestructureLocationData(): Promise<Coordinates> {
-    const locationData = await this.fetchLocationData(this.buildGeocodeQuery());
+  private async fetchAndDestructureLocationData(
+    cityName: string
+  ): Promise<Coordinates> {
+    const locationData = await this.fetchLocationData(cityName);
     return {
       lat: locationData.lat,
       lon: locationData.lon,
@@ -198,19 +207,13 @@ class WeatherService {
     }
 
     const currentWeather = this.parseCurrentWeather(currentData);
-    return this.buildForecastArray(currentWeather, forecastData.list);
-  }
-
-  private formatDate(value: string): string {
-    const date = new Date(value.replace(' ', 'T') + 'Z');
-
-    return Number.isNaN(date.getTime())
-      ? value
-      : date.toLocaleDateString('en-US', {
-          weekday: 'short',
-          month: 'short',
-          day: 'numeric',
-        });
+    const timezoneOffset = forecastData.city.timezone ?? currentData.timezone ?? 0;
+    return this.buildForecastArray(
+      currentWeather,
+      forecastData.list,
+      timezoneOffset,
+      currentData.dt
+    );
   }
 
   private formatLocalCurrentDate(timestamp: number, timezoneOffset: number): string {
@@ -236,20 +239,45 @@ class WeatherService {
     );
   }
 
+  // OpenWeather's forecast comes in 3-hour UTC slots. Pick one slot per
+  // *local* calendar day after today, the one closest to local noon, so a
+  // city far from UTC doesn't get midnight readings or today twice.
   private buildForecastArray(
     currentWeather: Weather,
-    weatherData: OpenWeatherForecastItem[]
+    weatherData: OpenWeatherForecastItem[],
+    timezoneOffset: number,
+    nowUnix: number
   ): Weather[] {
     const forecastArray = [currentWeather];
+    const localDay = (unix: number) =>
+      new Date((unix + timezoneOffset) * 1000).toISOString().slice(0, 10);
+    const localHour = (unix: number) =>
+      new Date((unix + timezoneOffset) * 1000).getUTCHours();
+    const today = localDay(nowUnix);
+    const bestByDay = new Map<string, OpenWeatherForecastItem>();
 
-    weatherData
-      .filter((data) => data.dt_txt.includes('12:00:00'))
+    for (const item of weatherData) {
+      if (!Number.isFinite(item.dt)) continue;
+      const day = localDay(item.dt);
+      if (day <= today) continue;
+      const best = bestByDay.get(day);
+      if (
+        !best ||
+        Math.abs(localHour(item.dt) - 12) < Math.abs(localHour(best.dt) - 12)
+      ) {
+        bestByDay.set(day, item);
+      }
+    }
+
+    [...bestByDay.keys()]
+      .sort()
       .slice(0, 5)
-      .forEach((data) => {
+      .forEach((day) => {
+        const data = bestByDay.get(day)!;
         forecastArray.push(
           new Weather(
             currentWeather.city,
-            this.formatDate(data.dt_txt),
+            this.formatLocalCurrentDate(data.dt, timezoneOffset),
             data.weather[0]?.icon || '01d',
             data.weather[0]?.description || 'Weather conditions',
             data.main.temp,
@@ -326,8 +354,7 @@ class WeatherService {
       throw new Error('City name is required.');
     }
 
-    this.cityName = cleanCity;
-    const coordinates = await this.fetchAndDestructureLocationData();
+    const coordinates = await this.fetchAndDestructureLocationData(cleanCity);
     return this.fetchWeatherData(coordinates);
   }
 }

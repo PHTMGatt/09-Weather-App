@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import HistoryService from '../../service/historyService.js';
-import WeatherService from '../../service/weatherService.js';
+import WeatherService, { NotFoundError } from '../../service/weatherService.js';
 
 const router = Router();
 
@@ -45,7 +45,7 @@ router.post('/', async (req: Request, res: Response) => {
   } catch (error) {
     const message = getErrorMessage(error);
     console.error('Weather lookup failed:', message);
-    res.status(502).json({ message });
+    res.status(error instanceof NotFoundError ? 404 : 502).json({ message });
   }
 });
 
