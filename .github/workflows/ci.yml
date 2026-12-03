@@ -30,7 +30,7 @@ jobs:
         run: npm run build
         working-directory: client
       - name: Test server
-        run: node --test test/
+        run: node --test test/*.test.mjs
         working-directory: server
       - name: Audit root
         run: npm audit --audit-level=high
