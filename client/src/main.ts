@@ -11,11 +11,6 @@ interface WeatherRecord {
   humidity: number;
 }
 
-interface HistoryCity {
-  id: string;
-  name: string;
-}
-
 interface LocationSuggestion {
   name: string;
   state?: string;
@@ -96,8 +91,42 @@ const fetchWeather = async (
   renderForecast(weatherData.slice(1, 6));
 };
 
-const fetchSearchHistory = async (): Promise<HistoryCity[]> =>
-  requestJson<HistoryCity[]>('/api/weather/history');
+const historyKey = 'weather.recentSearches';
+const historyLimit = 50;
+let sessionHistory: string[] = [];
+let storageAvailable = true;
+
+const readHistory = (): string[] => {
+  if (!storageAvailable) return sessionHistory;
+  let saved: string | null;
+  try {
+    saved = window.localStorage.getItem(historyKey);
+  } catch {
+    storageAvailable = false;
+    return sessionHistory;
+  }
+  try {
+    const entries: unknown = JSON.parse(saved ?? '[]');
+    sessionHistory = Array.isArray(entries) ? entries.slice(-historyLimit).filter(
+      (name): name is string => typeof name === 'string' && name.length <= 200 && !!name.trim()
+    ) : [];
+  } catch {
+    sessionHistory = [];
+  }
+  return sessionHistory;
+};
+
+const saveHistory = (entries: string[]): void => {
+  sessionHistory = entries.slice(-historyLimit);
+  if (storageAvailable) {
+    try {
+      window.localStorage.setItem(historyKey, JSON.stringify(sessionHistory));
+    } catch {
+      storageAvailable = false;
+    }
+  }
+  renderSearchHistory(sessionHistory);
+};
 
 const fetchLocationSuggestions = async (
   query: string,
@@ -107,16 +136,6 @@ const fetchLocationSuggestions = async (
     `/api/weather/locations?q=${encodeURIComponent(query)}`,
     { signal }
   );
-
-const deleteCityFromHistory = async (id: string): Promise<void> => {
-  const response = await fetch(`/api/weather/history/${id}`, {
-    method: 'DELETE',
-  });
-
-  if (!response.ok) {
-    throw new Error('Could not remove that city from search history.');
-  }
-};
 
 const renderCurrentWeather = (currentWeather: WeatherRecord): void => {
   const { city, date, icon, iconDescription, tempF, windSpeed, humidity } =
@@ -167,7 +186,7 @@ const renderForecastCard = (forecast: WeatherRecord): void => {
   forecastContainer.append(col);
 };
 
-const renderSearchHistory = (historyList: HistoryCity[]): void => {
+const renderSearchHistory = (historyList: string[]): void => {
   searchHistoryContainer.replaceChildren();
 
   if (!historyList.length) {
@@ -298,7 +317,8 @@ const runWeatherSearch = async (
 
   try {
     await fetchWeather(cleanCity, location);
-    await getAndRenderHistory();
+    const recent = readHistory();
+    saveHistory(recent.includes(cleanCity) ? recent : [...recent, cleanCity]);
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
     searchInput.value = cleanCity;
   } catch (error) {
@@ -343,37 +363,29 @@ const createForecastCard = () => {
   return { col, cardTitle, iconEl, temp, wind, humidityText };
 };
 
-const createHistoryButton = (city: HistoryCity): HTMLButtonElement => {
+const createHistoryButton = (city: string): HTMLButtonElement => {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'history-btn btn col-10';
-  button.dataset.cityName = city.name;
-  button.textContent = city.name;
+  button.dataset.cityName = city;
+  button.textContent = city;
   return button;
 };
 
-const createDeleteButton = (city: HistoryCity): HTMLButtonElement => {
+const createDeleteButton = (city: string): HTMLButtonElement => {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'fas fa-trash-alt delete-city btn col-2';
-  button.dataset.cityId = city.id;
-  button.setAttribute('aria-label', `Remove ${city.name} from search history`);
+  button.dataset.cityName = city;
+  button.setAttribute('aria-label', `Remove ${city} from search history`);
   return button;
 };
 
-const buildHistoryListItem = (city: HistoryCity): HTMLDivElement => {
+const buildHistoryListItem = (city: string): HTMLDivElement => {
   const historyDiv = document.createElement('div');
   historyDiv.className = 'display-flex gap-2 m-1';
   historyDiv.append(createHistoryButton(city), createDeleteButton(city));
   return historyDiv;
-};
-
-const getAndRenderHistory = async (): Promise<void> => {
-  try {
-    renderSearchHistory(await fetchSearchHistory());
-  } catch {
-    setFeedback('Search history is temporarily unavailable.', 'error');
-  }
 };
 
 const handleSearchFormSubmit = async (event: SubmitEvent): Promise<void> => {
@@ -395,7 +407,7 @@ const handleSearchHistoryClick = async (event: MouseEvent): Promise<void> => {
   await runWeatherSearch(city);
 };
 
-const handleDeleteHistoryClick = async (event: MouseEvent): Promise<void> => {
+const handleDeleteHistoryClick = (event: MouseEvent): void => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
 
@@ -403,19 +415,10 @@ const handleDeleteHistoryClick = async (event: MouseEvent): Promise<void> => {
   if (!deleteButton) return;
 
   event.stopPropagation();
-  const cityId = deleteButton.dataset.cityId;
-  if (!cityId) return;
-
-  try {
-    await deleteCityFromHistory(cityId);
-    await getAndRenderHistory();
-    setFeedback('Search removed.', 'success');
-  } catch (error) {
-    setFeedback(
-      error instanceof Error ? error.message : 'Unable to update search history.',
-      'error'
-    );
-  }
+  const name = deleteButton.dataset.cityName;
+  if (!name) return;
+  saveHistory(readHistory().filter(city => city !== name));
+  setFeedback('Search removed.', 'success');
 };
 
 searchForm.addEventListener('submit', (event) => {
@@ -466,7 +469,7 @@ suggestionsContainer.addEventListener('click', (event) => {
 
 searchHistoryContainer.addEventListener('click', (event) => {
   void handleSearchHistoryClick(event);
-  void handleDeleteHistoryClick(event);
+  handleDeleteHistoryClick(event);
 });
 
 document.addEventListener('click', (event) => {
@@ -478,4 +481,4 @@ document.addEventListener('click', (event) => {
   }
 });
 
-void getAndRenderHistory();
+renderSearchHistory(readHistory());

@@ -1,5 +1,6 @@
-import dotenv from 'dotenv';
-dotenv.config({ quiet: true });
+import { LookupCache } from './lookupCache.js';
+
+export class CityNotFoundError extends Error {}
 
 interface Coordinates {
   lat: number;
@@ -96,11 +97,11 @@ class WeatherService {
     'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY',
     'DC',
   ]);
-  private apiKey: string;
-  private cityName = '';
+  private weather = new LookupCache<Weather[]>();
+  private suggestions = new LookupCache<LocationSuggestion[]>();
 
-  constructor() {
-    this.apiKey = process.env.API_KEY || '';
+  private get apiKey(): string {
+    return process.env.API_KEY || '';
   }
 
   private ensureConfigured(): void {
@@ -110,27 +111,18 @@ class WeatherService {
   }
 
   private async fetchJson<T>(query: string): Promise<T> {
-    const response = await fetch(query);
-    const payload = await response.json().catch(() => null);
-
+    const response = await fetch(query, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) {
-      const providerMessage =
-        payload && typeof payload.message === 'string'
-          ? payload.message
-          : `HTTP ${response.status}`;
-
-      throw new Error(
-        `Weather provider request failed (${response.status}): ${providerMessage}`
-      );
+      await response.body?.cancel();
+      throw new Error('Weather service unavailable.');
     }
-
-    return payload as T;
+    return await response.json() as T;
   }
 
   private normalizeGeocodeLocation(cityName: string): string {
     const parts = cityName
       .split(',')
-      .map((part) => part.trim())
+      .map((part) => part.trim().replace(/\s+/g, ' '))
       .filter(Boolean);
 
     if (parts.length === 2) {
@@ -140,12 +132,10 @@ class WeatherService {
       }
     }
 
-    return cityName;
+    return parts.join(',');
   }
 
-  private buildGeocodeQuery(cityName = this.cityName, limit = 1): string {
-    const location = this.normalizeGeocodeLocation(cityName);
-
+  private buildGeocodeQuery(location: string, limit = 1): string {
     return `${this.baseURL}/geo/1.0/direct?q=${encodeURIComponent(
       location
     )}&limit=${limit}&appid=${this.apiKey}`;
@@ -162,19 +152,10 @@ class WeatherService {
   private async fetchLocationData(query: string): Promise<GeocodeLocation> {
     const data = await this.fetchJson<GeocodeLocation[]>(query);
 
-    if (!Array.isArray(data) || data.length === 0) {
-      throw new Error(`No location found for \"${this.cityName}\".`);
-    }
+    if (!Array.isArray(data)) throw new Error('Invalid location data.');
+    if (data.length === 0) throw new CityNotFoundError();
 
     return data[0];
-  }
-
-  private async fetchAndDestructureLocationData(): Promise<Coordinates> {
-    const locationData = await this.fetchLocationData(this.buildGeocodeQuery());
-    return {
-      lat: locationData.lat,
-      lon: locationData.lon,
-    };
   }
 
   private async fetchWeatherData(
@@ -270,9 +251,14 @@ class WeatherService {
       return [];
     }
 
-    const locations = await this.fetchJson<GeocodeLocation[]>(
-      this.buildGeocodeQuery(cleanQuery, 5)
+    const location = this.normalizeGeocodeLocation(cleanQuery);
+    return this.suggestions.get(location.toLowerCase(), () =>
+      this.fetchSuggestions(location)
     );
+  }
+
+  private async fetchSuggestions(query: string): Promise<LocationSuggestion[]> {
+    const locations = await this.fetchJson<GeocodeLocation[]>(this.buildGeocodeQuery(query, 5));
 
     const seen = new Set<string>();
 
@@ -315,7 +301,7 @@ class WeatherService {
       throw new Error('Valid coordinates are required.');
     }
 
-    return this.fetchWeatherData({ lat, lon });
+    return this.weather.get(`coords:${lat},${lon}`, () => this.fetchWeatherData({ lat, lon }));
   }
 
   async getWeatherForCity(city: string): Promise<Weather[]> {
@@ -326,9 +312,11 @@ class WeatherService {
       throw new Error('City name is required.');
     }
 
-    this.cityName = cleanCity;
-    const coordinates = await this.fetchAndDestructureLocationData();
-    return this.fetchWeatherData(coordinates);
+    const location = this.normalizeGeocodeLocation(cleanCity);
+    return this.weather.get(`city:${location.toLowerCase()}`, async () => {
+      const coordinates = await this.fetchLocationData(this.buildGeocodeQuery(location));
+      return this.fetchWeatherData(coordinates);
+    });
   }
 }
 

@@ -61,12 +61,10 @@ Create a **Web Service** from this repo and set:
 | --- | --- | --- |
 | `GET` | `/api/weather/locations?q=<text>` | City autocomplete suggestions |
 | `POST` | `/api/weather` | Weather for `{ cityName }` or `{ lat, lon }` |
-| `GET` | `/api/weather/history` | Saved searches |
-| `DELETE` | `/api/weather/history/:id` | Remove a saved search |
 
 ## Notes
 
-Search history is stored in `server/db/db.json`. That is fine for a demo, but on Render's free tier the file resets on every redeploy and is shared by all visitors.
+Each browser saves up to 50 searches locally. If browser storage is unavailable, history lasts until the page closes or reloads.
 
 ## Credits
 

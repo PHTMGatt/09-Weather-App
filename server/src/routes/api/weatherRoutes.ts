@@ -1,75 +1,65 @@
-import { Router, type Request, type Response } from 'express';
-import HistoryService from '../../service/historyService.js';
-import WeatherService from '../../service/weatherService.js';
+import { Router, type ErrorRequestHandler } from 'express';
+import { LookupBusyError } from '../../service/lookupCache.js';
+import WeatherService, { CityNotFoundError } from '../../service/weatherService.js';
+import { weatherLimit } from './weatherLimit.js';
 
 const router = Router();
 
-const getErrorMessage = (error: unknown): string => {
-  if (error instanceof Error) {
-    return error.message;
-  }
+function validName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 200 && value.trim().length > 0;
+}
 
-  return 'An unexpected server error occurred.';
-};
+function coordinate(value: unknown, max: number): number | undefined {
+  if (typeof value !== 'number' && !validName(value)) return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) && Math.abs(n) <= max ? n : undefined;
+}
 
-router.get('/locations', async (req: Request, res: Response) => {
-  try {
-    const query = typeof req.query.q === 'string' ? req.query.q : '';
-    const locations = await WeatherService.searchLocations(query);
-    res.status(200).json(locations);
-  } catch (error) {
-    const message = getErrorMessage(error);
-    console.error('Location autocomplete failed:', message);
-    res.status(502).json({ message });
+router.get('/locations', weatherLimit, async (req, res) => {
+  const query = req.query.q;
+  if (!validName(query)) {
+    res.status(400).json({ message: 'Enter a city name of up to 200 characters.' });
+    return;
   }
+  res.json(await WeatherService.searchLocations(query));
 });
 
-router.post('/', async (req: Request, res: Response) => {
-  try {
-    // Express 5 leaves req.body undefined when no body parser matched.
-    const body = req.body ?? {};
-    const cityName = typeof body.cityName === 'string' ? body.cityName : '';
-    const lat = Number(body.lat);
-    const lon = Number(body.lon);
-    const hasCoordinates = Number.isFinite(lat) && Number.isFinite(lon);
-
-    const weatherData = hasCoordinates
-      ? await WeatherService.getWeatherForCoordinates(lat, lon)
-      : await WeatherService.getWeatherForCity(cityName);
-
-    if (cityName.trim()) {
-      await HistoryService.addCity(cityName.trim());
+router.post('/', weatherLimit, async (req, res) => {
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      (body.cityName !== undefined && !validName(body.cityName))) {
+    res.status(400).json({ message: 'Enter a city or valid coordinates.' });
+    return;
+  }
+  if (body.lat !== undefined || body.lon !== undefined) {
+    const lat = coordinate(body.lat, 90);
+    const lon = coordinate(body.lon, 180);
+    if (lat === undefined || lon === undefined) {
+      res.status(400).json({ message: 'Enter valid latitude and longitude.' });
+      return;
     }
-
-    res.status(200).json(weatherData);
-  } catch (error) {
-    const message = getErrorMessage(error);
-    console.error('Weather lookup failed:', message);
-    res.status(502).json({ message });
+    res.json(await WeatherService.getWeatherForCoordinates(lat, lon));
+    return;
   }
+  if (!validName(body.cityName)) {
+    res.status(400).json({ message: 'Enter a city name of up to 200 characters.' });
+    return;
+  }
+  res.json(await WeatherService.getWeatherForCity(body.cityName));
 });
 
-router.get('/history', async (_req: Request, res: Response) => {
-  try {
-    const history = await HistoryService.getCities();
-    res.status(200).json(history);
-  } catch (error) {
-    const message = getErrorMessage(error);
-    console.error('Search history lookup failed:', message);
-    res.status(500).json({ message });
+const weatherError: ErrorRequestHandler = (error, _req, res, _next) => {
+  if (error instanceof CityNotFoundError) {
+    res.status(502).json({ message: 'City not found.' });
+    return;
   }
-});
-
-router.delete('/history/:id', async (req: Request<{ id: string }>, res: Response) => {
-  try {
-    const id = req.params.id;
-    await HistoryService.removeCity(id);
-    res.status(204).send();
-  } catch (error) {
-    const message = getErrorMessage(error);
-    console.error('Search history delete failed:', message);
-    res.status(500).json({ message });
+  if (error instanceof LookupBusyError) {
+    res.status(503).json({ message: 'Too many searches. Try again shortly.' });
+    return;
   }
-});
+  console.error('Weather lookup failed.');
+  res.status(502).json({ message: 'Could not load weather. Try again shortly.' });
+};
+router.use(weatherError);
 
 export default router;

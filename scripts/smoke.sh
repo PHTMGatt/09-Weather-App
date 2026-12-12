@@ -10,6 +10,6 @@ check() { # name path expected-status
 start=$(date +%s)
 check "home page" "/" 200
 echo "first response took $(( $(date +%s) - start ))s (cold start)"
-check "history api" "/api/weather/history" 200
+check "shared history is unavailable" "/api/weather/history" 404
 check "unknown api is not a 5xx" "/api/nope" 404
 exit $fail
