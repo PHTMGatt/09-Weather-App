@@ -3,6 +3,12 @@ import express, { type ErrorRequestHandler } from 'express';
 import { securityHeaders } from './securityHeaders.js';
 dotenv.config({ quiet: true });
 
+// Without the key every search would fail while the page still looked fine.
+if (!process.env.API_KEY?.trim()) {
+  console.error('API_KEY is not set. Add the OpenWeather key to the server settings and start again.');
+  process.exit(1);
+}
+
 import routes from './routes/index.js';
 
 const app = express();
