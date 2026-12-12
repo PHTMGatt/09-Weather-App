@@ -1,3 +1,4 @@
+import { spendCall } from './callBudget.js';
 import { LookupCache } from './lookupCache.js';
 
 export class CityNotFoundError extends Error {}
@@ -101,7 +102,7 @@ class WeatherService {
   private suggestions = new LookupCache<LocationSuggestion[]>();
 
   private get apiKey(): string {
-    return process.env.API_KEY || '';
+    return process.env.API_KEY?.trim() || '';
   }
 
   private ensureConfigured(): void {
@@ -110,7 +111,8 @@ class WeatherService {
     }
   }
 
-  private async fetchJson<T>(query: string): Promise<T> {
+  private async fetchJson<T>(query: string, purpose: 'forecast' | 'suggestion' = 'forecast'): Promise<T> {
+    spendCall(purpose);
     const response = await fetch(query, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) {
       await response.body?.cancel();
@@ -258,7 +260,7 @@ class WeatherService {
   }
 
   private async fetchSuggestions(query: string): Promise<LocationSuggestion[]> {
-    const locations = await this.fetchJson<GeocodeLocation[]>(this.buildGeocodeQuery(query, 5));
+    const locations = await this.fetchJson<GeocodeLocation[]>(this.buildGeocodeQuery(query, 5), 'suggestion');
 
     const seen = new Set<string>();
 

@@ -42,10 +42,12 @@ For development with auto-reload, run `npm run start:dev` (Vite dev server for t
 
 | Name | Required | Description |
 | --- | --- | --- |
-| `API_KEY` | yes | Your OpenWeather API key. Without it the API returns a clear "key is not configured" error. |
+| `API_KEY` | yes | Your OpenWeather API key. Without it the server says so and does not start. |
+| `CALLS_PER_MINUTE` | no | The most OpenWeather calls a minute for all visitors together. Defaults to `60`, the free plan's limit. `0` turns the calls off. |
+| `CALLS_PER_DAY` | no | The same for one day (UTC). Defaults to `32000`, which keeps a month under the free plan's 1,000,000. |
 | `PORT` | no | Port for the Express server. Defaults to `3001`; Render sets it automatically. |
 
-`.env` files are git-ignored. Never commit a real key.
+The server counts these calls in memory, so a restart starts the count again. `.env` files are git-ignored. Never commit a real key.
 
 ## Deploying to Render
 

@@ -1,12 +1,14 @@
 import { Router, type ErrorRequestHandler } from 'express';
+import { CallBudgetError } from '../../service/callBudget.js';
 import { LookupBusyError } from '../../service/lookupCache.js';
 import WeatherService, { CityNotFoundError } from '../../service/weatherService.js';
-import { weatherLimit } from './weatherLimit.js';
+import { limitPerMinute } from './weatherLimit.js';
 
 const router = Router();
 
+// Commas only separate the city, state and country, so a name needs something besides them.
 function validName(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 200 && value.trim().length > 0;
+  return typeof value === 'string' && value.length <= 200 && /[^\s,]/.test(value);
 }
 
 function coordinate(value: unknown, max: number): number | undefined {
@@ -15,7 +17,7 @@ function coordinate(value: unknown, max: number): number | undefined {
   return Number.isFinite(n) && Math.abs(n) <= max ? n : undefined;
 }
 
-router.get('/locations', weatherLimit, async (req, res) => {
+router.get('/locations', limitPerMinute(20), async (req, res) => {
   const query = req.query.q;
   if (!validName(query)) {
     res.status(400).json({ message: 'Enter a city name of up to 200 characters.' });
@@ -24,7 +26,7 @@ router.get('/locations', weatherLimit, async (req, res) => {
   res.json(await WeatherService.searchLocations(query));
 });
 
-router.post('/', weatherLimit, async (req, res) => {
+router.post('/', limitPerMinute(30), async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.cityName !== undefined && !validName(body.cityName))) {
@@ -55,6 +57,10 @@ const weatherError: ErrorRequestHandler = (error, _req, res, _next) => {
   }
   if (error instanceof LookupBusyError) {
     res.status(503).json({ message: 'Too many searches. Try again shortly.' });
+    return;
+  }
+  if (error instanceof CallBudgetError) {
+    res.status(503).json({ message: error.message });
     return;
   }
   console.error('Weather lookup failed.');

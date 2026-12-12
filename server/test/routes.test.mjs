@@ -1,45 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import http from 'node:http';
-import { duplexPair } from 'node:stream';
-import { after, test, mock } from 'node:test';
-import dotenv from 'dotenv';
-import express from 'express';
+import { test, mock } from 'node:test';
+import { locations, nextAddress, provider, request, weather } from './harness.mjs';
 
-// Run the application on an in-memory HTTP connection.
-process.env.NODE_ENV = 'production';
-process.env.API_KEY = 'fixture';
-mock.method(dotenv, 'config', () => ({}));
-let app;
-mock.method(express.application, 'listen', function () { app = this; });
-await import('../dist/server.js');
-const server = http.createServer(app);
-after(() => mock.restoreAll());
-
-let address = 0;
-const nextAddress = () => `2001:db8::${(++address).toString(16)}`;
-function request(path, { method = 'GET', body, raw, ip = nextAddress(), type = 'application/json' } = {}) {
-  return new Promise((resolve, reject) => {
-    const req = http.request({
-      path, method, headers: { 'x-forwarded-for': ip, 'content-type': type, connection: 'close' },
-      createConnection() {
-        const [client, peer] = duplexPair();
-        peer.remoteAddress = '127.0.0.1';
-        server.emit('connection', peer);
-        return client;
-      },
-    }, (res) => {
-      let text = '';
-      res.setEncoding('utf8');
-      res.on('data', (part) => { text += part; });
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
-    });
-    req.on('error', reject);
-    req.end(raw ?? JSON.stringify(body));
-  });
-}
-const weather = (body, options) => request('/api/weather/', { method: 'POST', body, ...options });
-const locations = (q, options) => request('/api/weather/locations?q=' + encodeURIComponent(q), options);
+// These tests make far more lookups than the free plan allows. limits.test.mjs covers the real limits.
+process.env.CALLS_PER_MINUTE = process.env.CALLS_PER_DAY = '1000000';
 
 // Keep any regression to file-backed history away from the real file.
 let historyAccess = 0;
@@ -53,20 +18,6 @@ for (const method of ['readFile', 'writeFile']) {
     return original.call(this, path, ...args);
   });
 }
-
-const current = {
-  name: 'Howell', dt: 0, timezone: 0, main: { temp: 50, humidity: 62 },
-  wind: { speed: 3 }, weather: [{ icon: '01d', description: 'Clear' }],
-};
-function provider(url) {
-  const { pathname } = new URL(url);
-  if (pathname.endsWith('/direct')) return Response.json([{ name: 'Howell', country: 'US', lat: 42, lon: -83 }]);
-  if (pathname.endsWith('/forecast')) {
-    return Response.json({ city: current, list: [{ ...current, dt_txt: '2026-12-12 12:00:00' }] });
-  }
-  return Response.json(current);
-}
-mock.method(globalThis, 'fetch', provider);
 
 for (const [name, first, equivalent, count] of [
   ['city', () => weather({ cityName: ' Howell, MI ' }), () => weather({ cityName: 'howell,mi,us' }), 3],
@@ -102,22 +53,25 @@ for (const [name, first, equivalent, count] of [
   });
 }
 
-test('both routes share a minute limit per address behind one proxy', async (t) => {
+test('each route has its own minute limit per address behind one proxy', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const ip = nextAddress();
   const calls = t.mock.method(globalThis, 'fetch', provider);
-  for (let i = 0; i < 30; i++) {
-    const options = { ip: nextAddress() + ', ' + ip };
-    const res = i % 2 ? await weather({ lat: 40, lon: 0 }, options) : await locations('Paris', options);
-    assert.equal(res.status, 200);
+  for (const [max, known, unknown] of [
+    [30, (options) => weather({ lat: 40, lon: 0 }, options), (options) => weather({ lat: 41, lon: 1 }, options)],
+    [20, (options) => locations('Paris', options), (options) => locations('Another city', options)],
+  ]) {
+    for (let i = 0; i < max; i++) {
+      assert.equal((await known({ ip: nextAddress() + ', ' + ip })).status, 200);
+    }
+    const before = calls.mock.callCount();
+    const blocked = await unknown({ ip });
+    assert.equal(blocked.status, 429);
+    assert.ok(Number(blocked.headers['retry-after']) > 0);
+    assert.equal(calls.mock.callCount(), before);
+    assert.equal((await known()).status, 200);
   }
-  const before = calls.mock.callCount();
-  const blocked = await locations('Another city', { ip });
-  assert.equal(blocked.status, 429);
-  assert.ok(Number(blocked.headers['retry-after']) > 0);
-  assert.equal(calls.mock.callCount(), before);
-  assert.equal((await locations('Paris')).status, 200);
   now += 60_001;
   assert.equal((await locations('Paris', { ip })).status, 200);
 });
@@ -233,16 +187,21 @@ test('the result cache evicts old entries when full', async (t) => {
   assert.equal(calls.mock.callCount(), before + 1);
 });
 
-test('a full address table protects existing limits until their windows expire', async (t) => {
+test('a full address list keeps its limits, then forgets the oldest address first', async (t) => {
   let now = Date.now() + 3_600_000;
   t.mock.method(Date, 'now', () => now);
   const first = nextAddress();
-  for (let i = 0; i < 30; i++) assert.equal((await locations('Limit', { ip: first })).status, 200);
-  for (let i = 1; i < 1024; i++) assert.equal((await locations('Limit')).status, 200);
-  assert.equal((await locations('Limit')).status, 429);
+  const second = nextAddress();
+  for (const ip of [first, second]) {
+    for (let i = 0; i < 20; i++) assert.equal((await locations('Limit', { ip })).status, 200);
+  }
+  for (let i = 2; i < 1024; i++) assert.equal((await locations('Limit')).status, 200);
   assert.equal((await locations('Limit', { ip: first })).status, 429);
-  now += 60_001;
   assert.equal((await locations('Limit')).status, 200);
+  assert.equal((await locations('Limit', { ip: second })).status, 429);
+  assert.equal((await locations('Limit', { ip: first })).status, 200);
+  now += 60_001;
+  assert.equal((await locations('Limit', { ip: second })).status, 200);
 });
 
 test('a valid city search with no match tells the visitor to choose another city', async (t) => {
