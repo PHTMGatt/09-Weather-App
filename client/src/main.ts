@@ -116,7 +116,8 @@ const readHistory = (): string[] => {
   return sessionHistory;
 };
 
-const saveHistory = (entries: string[]): void => {
+// Returns false when the browser could not store the change, so it lasts only for this page.
+const saveHistory = (entries: string[]): boolean => {
   sessionHistory = entries.slice(-historyLimit);
   if (storageAvailable) {
     try {
@@ -126,6 +127,7 @@ const saveHistory = (entries: string[]): void => {
     }
   }
   renderSearchHistory(sessionHistory);
+  return storageAvailable;
 };
 
 const fetchLocationSuggestions = async (
@@ -417,8 +419,11 @@ const handleDeleteHistoryClick = (event: MouseEvent): void => {
   event.stopPropagation();
   const name = deleteButton.dataset.cityName;
   if (!name) return;
-  saveHistory(readHistory().filter(city => city !== name));
-  setFeedback('Search removed.', 'success');
+  if (saveHistory(readHistory().filter(city => city !== name))) {
+    setFeedback('Search removed.', 'success');
+  } else {
+    setFeedback('Removed for now. This browser could not save the change, so it may come back when you reload.');
+  }
 };
 
 searchForm.addEventListener('submit', (event) => {

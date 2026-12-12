@@ -47,7 +47,7 @@ function page(storage) {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const rows = () => element('history').children.filter(row => row.children.length);
   return {
-    requests, settle, names: () => rows().map(row => row.children[0].textContent),
+    requests, settle, feedback: () => element('search-feedback').textContent, names: () => rows().map(row => row.children[0].textContent),
     async search(name) {
       element('search-input').value = name;
       element('search-form').handlers.submit({ preventDefault() {} });
@@ -99,6 +99,20 @@ test('blocked, full and damaged storage still allow a search and delete', async 
     await view.click(0, 1);
     assert.deepEqual(view.names(), []);
   }
+});
+
+test('a removal that could not be saved says it may come back', async () => {
+  const saved = JSON.stringify(['Howell', 'Detroit']);
+  const full = page(() => ({ getItem: () => saved, setItem() { throw new Error('Storage full'); } }));
+  await full.settle();
+  await full.click(0, 1);
+  assert.deepEqual(full.names(), ['Howell']);
+  assert.match(full.feedback(), /may come back/);
+
+  const working = page(browserStorage(saved));
+  await working.settle();
+  await working.click(0, 1);
+  assert.equal(working.feedback(), 'Search removed.');
 });
 
 test('the browser saves only its 50 most recent distinct searches', async () => {
