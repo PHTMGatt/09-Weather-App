@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { locations, nextAddress, provider, weather } from './harness.mjs';
 
-// Each test starts on a later day, so no limit carries over from the one before.
+// Each test starts two days later, so no limit carries over from the one before.
 let day = Math.ceil(Date.now() / 86_400_000) * 86_400_000;
 function clock(t) {
-  let now = (day += 86_400_000);
+  let now = (day += 2 * 86_400_000);
   t.mock.method(Date, 'now', () => now);
   return (ms) => { now += ms; };
 }
@@ -27,6 +27,15 @@ test('all visitors together stay inside the free plan, 60 calls a minute', async
   wait(59_000);
   assert.equal((await weather(newCity())).status, 503, 'the minute has not passed yet');
   wait(1_001);
+  assert.equal((await weather(newCity())).status, 200);
+});
+
+test('one visitor alone cannot use up the minute for everyone', async (t) => {
+  clock(t);
+  const ip = nextAddress();
+  const statuses = [];
+  for (let i = 0; i < 40; i++) statuses.push((await weather(newCity(), { ip })).status);
+  assert.deepEqual([statuses[0], statuses.at(-1)], [200, 429]);
   assert.equal((await weather(newCity())).status, 200);
 });
 
@@ -57,14 +66,17 @@ test('the daily limit stops calls until the next day', async (t) => {
 
 test('a limit of 0 turns the calls off, and an unreadable one means the default', async (t) => {
   t.after(() => { delete process.env.CALLS_PER_MINUTE; });
-  clock(t);
+  const wait = clock(t);
   const calls = t.mock.method(globalThis, 'fetch', provider);
   process.env.CALLS_PER_MINUTE = '0';
   assert.equal((await weather(newCity())).status, 503);
   assert.equal(calls.mock.callCount(), 0);
   for (const unreadable of ['', ' ', 'lots', '-1']) {
     process.env.CALLS_PER_MINUTE = unreadable;
-    assert.equal((await weather(newCity())).status, 200, JSON.stringify(unreadable));
+    const before = calls.mock.callCount();
+    for (let i = 0; i < 21; i++) await weather(newCity());
+    assert.equal(calls.mock.callCount() - before, 60, JSON.stringify(unreadable));
+    wait(60_001);
   }
 });
 
@@ -94,9 +106,9 @@ async function searchesLeft(options) {
 
 test('one IPv6 network counts as one visitor, and IPv4 stays exact', async (t) => {
   clock(t);
-  assert.equal(await searchesLeft((i) => ({ ip: '2001:db8:aa:1::' + (i + 1).toString(16) })), 30);
+  assert.equal(await searchesLeft((i) => ({ ip: '2001:db8:aa:1::' + (i + 1).toString(16) })), 10);
   assert.equal((await weather({ cityName: 'Paris' }, { ip: '2001:db8:aa:2::1' })).status, 200);
-  assert.equal(await searchesLeft((i) => ({ ip: i % 2 ? '203.0.113.1' : '::ffff:203.0.113.1' })), 30);
+  assert.equal(await searchesLeft((i) => ({ ip: i % 2 ? '203.0.113.1' : '::ffff:203.0.113.1' })), 10);
   for (const ip of ['203.0.113.2', '::ffff:203.0.113.3']) {
     assert.equal((await weather({ cityName: 'Paris' }, { ip })).status, 200, ip);
   }
@@ -109,7 +121,7 @@ test('on Render each visitor is limited by the address Cloudflare reports', asyn
   process.env.RENDER = 'true';
   t.after(() => { delete process.env.RENDER; });
   clock(t);
-  assert.equal(await searchesLeft(() => visitor('192.0.2.1')), 30);
+  assert.equal(await searchesLeft(() => visitor('192.0.2.1')), 10);
   assert.equal((await weather({ cityName: 'Paris' }, visitor('192.0.2.2'))).status, 200);
   assert.equal((await weather({ cityName: 'Paris' }, visitor('192.0.2.1', '198.51.100.9'))).status, 429,
     'a new forwarded address is not a new allowance');
@@ -118,11 +130,11 @@ test('on Render each visitor is limited by the address Cloudflare reports', asyn
 test('the Cloudflare header is ignored when it is malformed or the site is not on Render', async (t) => {
   t.after(() => { delete process.env.RENDER; });
   clock(t);
-  assert.equal(await searchesLeft((i) => visitor('192.0.2.' + (i + 1), '198.51.100.2')), 30);
+  assert.equal(await searchesLeft((i) => visitor('192.0.2.' + (i + 1), '198.51.100.2')), 10);
   process.env.RENDER = 'true';
   for (const [i, bad] of ['nonsense', '192.0.2.1, 192.0.2.2', ''].entries()) {
     const ip = '198.51.100.' + (i + 3);
-    assert.equal(await searchesLeft(() => visitor(bad, ip)), 30);
+    assert.equal(await searchesLeft(() => visitor(bad, ip)), 10);
     assert.equal((await weather({ cityName: 'Paris' }, { ip })).status, 429, 'counted under the forwarded address');
   }
 });

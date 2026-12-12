@@ -2,12 +2,12 @@
 
 ## Second review, 2026-12-12
 
-A second reviewer found gaps in the first round below. Each one has a test in `server/test` that failed before its fix. The suite passes 32 of 32.
+A second reviewer found gaps in the first round below. Each one has a test in `server/test` that failed before its fix. The suite passes 33 of 33.
 
 | Gap | Change |
 | --- | --- |
 | One visitor could spend 90 OpenWeather calls a minute | [One budget](../server/src/service/callBudget.ts) for all visitors, checked before every call: 60 a minute and 32,000 a day. Cities already looked up keep working when it runs out. |
-| Typing used up a visitor's searches | Suggestions have their own limit of 20 a minute and at most half of the shared budget. Searches keep 30 a minute. |
+| Typing used up a visitor's searches | Suggestions have their own limit of 20 a minute and at most half of the shared budget. Searches get 10 a minute, so one visitor alone can use at most half of the minute. |
 | One visitor with many IPv6 addresses got many allowances | An IPv6 /64 network counts as [one visitor](../server/src/visitorAddress.ts). |
 | Visitors could share one address behind Render's proxies | On Render the limit uses `CF-Connecting-IP`, as [Render's guide](https://render.com/articles/host-pocketbase-on-render) describes. The header is ignored anywhere else. |
 | A full address list turned new visitors away | The oldest address is forgotten instead. |
@@ -15,7 +15,7 @@ A second reviewer found gaps in the first round below. Each one has a test in `s
 | A city of only commas spent a call | It gets a 400 before any call. |
 | A removed search could return after a reload | The page says so when the browser could not save the change. |
 
-Still open: the budget lives in memory, so a restart resets it, and a determined visitor can still use it up for everyone. Render's live headers have not been checked.
+Still open: the budget lives in memory, so a restart resets it, and a few determined visitors together can still use it up for everyone. Render's live headers have not been checked.
 
 ## First round
 

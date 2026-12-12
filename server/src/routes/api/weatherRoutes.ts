@@ -26,7 +26,8 @@ router.get('/locations', limitPerMinute(20), async (req, res) => {
   res.json(await WeatherService.searchLocations(query));
 });
 
-router.post('/', limitPerMinute(30), async (req, res) => {
+// A search can take three weather calls, so one visitor gets at most half of the free plan's 60.
+router.post('/', limitPerMinute(10), async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.cityName !== undefined && !validName(body.cityName))) {
