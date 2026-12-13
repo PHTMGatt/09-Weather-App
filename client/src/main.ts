@@ -465,10 +465,16 @@ const handleDeleteHistoryClick = (event: MouseEvent): void => {
   event.stopPropagation();
   const name = deleteButton.dataset.cityName;
   if (!name) return;
+  const removeButtons = () => searchHistoryContainer.querySelectorAll<HTMLButtonElement>('.delete-city');
+  const focusIndex = event.detail === 0 ? Array.from(removeButtons()).indexOf(deleteButton) : -1;
   if (saveHistory(readHistory().filter(entry => entry.cityName !== name))) {
     setFeedback('Search removed.', 'success');
   } else {
     setFeedback('Removed for now. This browser could not save the change, so it may come back when you reload.');
+  }
+  if (focusIndex >= 0) {
+    const remaining = removeButtons();
+    (remaining[Math.min(focusIndex, remaining.length - 1)] ?? searchInput).focus();
   }
 };
 

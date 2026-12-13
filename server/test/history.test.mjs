@@ -18,7 +18,11 @@ class Element {
   className = '';
   hidden = true;
   addEventListener(name, handler) { this.handlers[name] = handler; }
-  querySelectorAll(selector) { return this.children.filter(child => child.closest(selector)); }
+  querySelectorAll(selector) {
+    return this.children.flatMap(child => [
+      ...(child.closest(selector) ? [child] : []), ...child.querySelectorAll(selector),
+    ]);
+  }
   classList = { toggle() {}, remove() {} };
   scrollIntoView() {}
   setAttribute() {}
@@ -30,14 +34,20 @@ class Element {
 
 function page(storage, suggest = async () => Response.json([]), forecast = () => Response.json([{ city: 'Howell' }])) {
   const elements = new Map();
+  let focused;
+  function createElement() {
+    const node = new Element();
+    node.focus = () => { focused = node; };
+    return node;
+  }
   function element(id) {
-    if (!elements.has(id)) elements.set(id, new Element());
+    if (!elements.has(id)) elements.set(id, createElement());
     return elements.get(id);
   }
   const requests = [];
   const searches = [];
   const document = {
-    getElementById: element, querySelector: element, createElement: () => new Element(), addEventListener() {},
+    getElementById: element, querySelector: element, createElement, addEventListener() {},
   };
   const timers = new Map();
   const window = {
@@ -91,8 +101,14 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
       element('search-form').handlers.submit({ preventDefault() {} });
       await settle();
     },
-    async click(index, button) {
-      element('history').handlers.click({ target: rows()[index].children[button], stopPropagation() {} });
+    focusedControl() {
+      if (focused === element('search-input')) return 'search';
+      return rows().find(row => row.children[1] === focused)?.children[0].textContent;
+    },
+    async click(index, button, detail = 1) {
+      const target = rows()[index].children[button];
+      target.focus();
+      element('history').handlers.click({ target, detail, stopPropagation() {} });
       await settle();
     },
   };
@@ -261,4 +277,14 @@ test('reopening the oldest city keeps it saved without moving its row', async ()
   assert.equal(reopened.names().length, 50);
   assert.equal(reopened.names().includes('Town 1'), false);
   assert.deepEqual(page(storage).names(), reopened.names());
+});
+
+test('keyboard removal focuses the next row, previous row or search field', async () => {
+  const view = page(browserStorage(JSON.stringify(['First', 'Second', 'Third'])));
+  await view.click(1, 1, 0);
+  assert.equal(view.focusedControl(), 'First');
+  await view.click(1, 1, 0);
+  assert.equal(view.focusedControl(), 'Third');
+  await view.click(0, 1, 0);
+  assert.equal(view.focusedControl(), 'search');
 });
