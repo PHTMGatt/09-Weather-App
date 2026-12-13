@@ -94,18 +94,23 @@ const fetchWeather = async (
 const historyKey = 'weather.recentSearches';
 const historyLimit = 50;
 type Coordinates = Pick<LocationSuggestion, 'lat' | 'lon'>;
-type HistoryEntry = string | (Coordinates & { cityName: string });
-const historyName = (entry: HistoryEntry): string =>
-  typeof entry === 'string' ? entry : entry.cityName;
+interface HistoryEntry {
+  cityName: string;
+  order: number;
+  location?: Coordinates;
+}
 
-const validHistoryEntry = (entry: unknown): entry is HistoryEntry => {
-  const validName = (name: unknown) =>
-    typeof name === 'string' && name.length <= 200 && !!name.trim();
-  if (typeof entry === 'string') return validName(entry);
-  if (!entry || typeof entry !== 'object') return false;
-  const { cityName, lat, lon } = entry as Partial<Coordinates & { cityName: string }>;
-  return validName(cityName) && typeof lat === 'number' && Math.abs(lat) <= 90 &&
-    typeof lon === 'number' && Math.abs(lon) <= 180;
+const parseHistoryEntry = (value: unknown, index: number): HistoryEntry[] => {
+  const entry = typeof value === 'string' ? { cityName: value } : value;
+  if (!entry || typeof entry !== 'object') return [];
+  const { cityName, order, location } = entry as Partial<HistoryEntry>;
+  if (typeof cityName !== 'string' || cityName.length > 200 || !cityName.trim()) return [];
+
+  const item = { cityName, order: typeof order === 'number' && Number.isSafeInteger(order) ? order : index };
+  const { lat, lon } = location ?? entry as Partial<Coordinates>;
+  if (lat === undefined && lon === undefined) return [item];
+  if (typeof lat !== 'number' || Math.abs(lat) > 90 || typeof lon !== 'number' || Math.abs(lon) > 180) return [];
+  return [{ ...item, location: { lat, lon } }];
 };
 
 let sessionHistory: HistoryEntry[] = [];
@@ -122,7 +127,7 @@ const readHistory = (): HistoryEntry[] => {
   }
   try {
     const entries: unknown = JSON.parse(saved ?? '[]');
-    sessionHistory = Array.isArray(entries) ? entries.slice(-historyLimit).filter(validHistoryEntry) : [];
+    sessionHistory = Array.isArray(entries) ? entries.slice(-historyLimit).flatMap(parseHistoryEntry) : [];
   } catch {
     sessionHistory = [];
   }
@@ -212,8 +217,9 @@ const renderSearchHistory = (historyList: HistoryEntry[]): void => {
     return;
   }
 
-  [...historyList].reverse().forEach((city) => {
-    searchHistoryContainer.append(buildHistoryListItem(historyName(city)));
+  // Reopening a search refreshes its lifetime but keeps its row in place.
+  [...historyList].sort((a, b) => b.order - a.order).forEach(({ cityName }) => {
+    searchHistoryContainer.append(buildHistoryListItem(cityName));
   });
 };
 
@@ -355,11 +361,10 @@ const runWeatherSearch = async (
     renderCurrentWeather(weatherData[0]);
     renderForecast(weatherData.slice(1, 6));
     const recent = readHistory();
-    const entry = location ? { cityName: cleanCity, lat: location.lat, lon: location.lon } : cleanCity;
-    const index = recent.findIndex(item => historyName(item) === cleanCity);
-    if (index < 0) recent.push(entry);
-    else recent[index] = entry;
-    saveHistory(recent);
+    const previous = recent.find(item => item.cityName === cleanCity);
+    const order = previous?.order ?? Math.max(-1, ...recent.map(item => item.order)) + 1;
+    const entry = { cityName: cleanCity, order, ...(location && { location: { lat: location.lat, lon: location.lon } }) };
+    saveHistory([...recent.filter(item => item.cityName !== cleanCity), entry]);
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
     searchInput.value = cleanCity;
   } catch (error) {
@@ -446,8 +451,8 @@ const handleSearchHistoryClick = async (event: MouseEvent): Promise<void> => {
   if (!city) return;
 
   searchInput.value = city;
-  const entry = sessionHistory.find(item => historyName(item) === city);
-  await runWeatherSearch(city, typeof entry === 'object' ? entry : undefined);
+  const entry = sessionHistory.find(item => item.cityName === city);
+  await runWeatherSearch(city, entry?.location);
 };
 
 const handleDeleteHistoryClick = (event: MouseEvent): void => {
@@ -460,7 +465,7 @@ const handleDeleteHistoryClick = (event: MouseEvent): void => {
   event.stopPropagation();
   const name = deleteButton.dataset.cityName;
   if (!name) return;
-  if (saveHistory(readHistory().filter(entry => historyName(entry) !== name))) {
+  if (saveHistory(readHistory().filter(entry => entry.cityName !== name))) {
     setFeedback('Search removed.', 'success');
   } else {
     setFeedback('Removed for now. This browser could not save the change, so it may come back when you reload.');

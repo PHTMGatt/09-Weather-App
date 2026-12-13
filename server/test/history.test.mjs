@@ -248,3 +248,17 @@ test('only the latest weather search changes the page and history', async () => 
     }
   }
 });
+
+test('reopening the oldest city keeps it saved without moving its row', async () => {
+  const names = Array.from({ length: 50 }, (_, i) => 'Town ' + i);
+  const storage = browserStorage(JSON.stringify(names));
+  const view = page(storage);
+  await view.click(49, 0);
+  assert.deepEqual(view.names(), [...names].reverse());
+  const reopened = page(storage);
+  await reopened.search('New town');
+  assert.equal(reopened.names().at(-1), 'Town 0');
+  assert.equal(reopened.names().length, 50);
+  assert.equal(reopened.names().includes('Town 1'), false);
+  assert.deepEqual(page(storage).names(), reopened.names());
+});
