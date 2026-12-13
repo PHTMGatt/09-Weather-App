@@ -190,3 +190,30 @@ test('a city of only commas is refused before any provider call', async (t) => {
   }
   assert.equal(calls.mock.callCount(), 0);
 });
+
+test('a joined city search can use its own visitor allowance', async (t) => {
+  clock(t);
+  process.env.CALLS_PER_MINUTE = '6';
+  t.after(() => { delete process.env.CALLS_PER_MINUTE; });
+  const ip = nextAddress();
+  assert.equal((await weather({ lat: 1, lon: 3 }, { ip })).status, 200);
+  let start, release;
+  const started = new Promise(resolve => { start = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const calls = t.mock.method(globalThis, 'fetch', async url => {
+    start();
+    await gate;
+    return provider(url);
+  });
+  const city = newCity();
+  const first = weather(city, { ip });
+  await started;
+  const others = [weather(city), weather(city)];
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  const results = await Promise.all([first, ...others]);
+  assert.deepEqual(results.map(res => res.status), [429, 200, 200]);
+  assert.equal(calls.mock.callCount(), 4, 'the waiting visitors share one retry');
+  assert.equal((await weather(newCity())).status, 503, 'the total minute limit still holds');
+  assert.equal(calls.mock.callCount(), 4);
+});

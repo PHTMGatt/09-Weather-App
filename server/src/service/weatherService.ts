@@ -256,7 +256,7 @@ class WeatherService {
     }
 
     const location = this.normalizeGeocodeLocation(cleanQuery);
-    return this.suggestions.get(location.toLowerCase(), () =>
+    return this.suggestions.get(location.toLowerCase(), visitor, () =>
       this.fetchSuggestions(location, visitor)
     );
   }
@@ -306,7 +306,7 @@ class WeatherService {
       throw new Error('Valid coordinates are required.');
     }
 
-    return this.weather.get(`coords:${lat},${lon}`, () => this.fetchWeatherData({ lat, lon }, visitor));
+    return this.weather.get(`coords:${lat},${lon}`, visitor, () => this.fetchWeatherData({ lat, lon }, visitor));
   }
 
   async getWeatherForCity(city: string, visitor: string): Promise<Weather[]> {
@@ -318,7 +318,7 @@ class WeatherService {
     }
 
     const location = this.normalizeGeocodeLocation(cleanCity);
-    return this.weather.get(`city:${location.toLowerCase()}`, async () => {
+    return this.weather.get(`city:${location.toLowerCase()}`, visitor, async () => {
       const coordinates = await this.fetchLocationData(this.buildGeocodeQuery(location), visitor);
       return this.fetchWeatherData(coordinates, visitor);
     });
