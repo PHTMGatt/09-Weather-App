@@ -7,7 +7,7 @@ A second reviewer found gaps in the first round below. Each one has a test in `s
 | Gap | Change |
 | --- | --- |
 | One visitor could spend 90 OpenWeather calls a minute | [One budget](../server/src/service/callBudget.ts) for all visitors, checked before every call: 60 a minute and 32,000 a day. Cities already looked up keep working when it runs out. |
-| Typing used up a visitor's searches | Suggestions have their own limit of 20 a minute and at most half of the shared budget. Searches get 10 a minute, so one visitor alone can use at most half of the minute. |
+| Typing used up a visitor's searches | Suggestions get at most half of the shared budget. One visitor can use at most 30 of the 60 calls in any 60 seconds, 15 of them for suggestions. Only real OpenWeather calls count, so opening a saved city again is free. |
 | One visitor with many IPv6 addresses got many allowances | An IPv6 /64 network counts as [one visitor](../server/src/visitorAddress.ts). |
 | Visitors could share one address behind Render's proxies | On Render the limit uses `CF-Connecting-IP`, as [Render's guide](https://render.com/articles/host-pocketbase-on-render) describes. The header is ignored anywhere else. |
 | A full address list turned new visitors away | The oldest address is forgotten instead. |

@@ -59,7 +59,7 @@ test('each route has its own minute limit per address behind one proxy', async (
   const ip = nextAddress();
   const calls = t.mock.method(globalThis, 'fetch', provider);
   for (const [max, known, unknown] of [
-    [10, (options) => weather({ lat: 40, lon: 0 }, options), (options) => weather({ lat: 41, lon: 1 }, options)],
+    [30, (options) => weather({ lat: 40, lon: 0 }, options), (options) => weather({ lat: 41, lon: 1 }, options)],
     [20, (options) => locations('Paris', options), (options) => locations('Another city', options)],
   ]) {
     for (let i = 0; i < max; i++) {

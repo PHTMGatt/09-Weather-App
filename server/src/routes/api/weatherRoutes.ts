@@ -1,7 +1,8 @@
 import { Router, type ErrorRequestHandler } from 'express';
-import { CallBudgetError } from '../../service/callBudget.js';
+import { CallBudgetError, VisitorBudgetError } from '../../service/callBudget.js';
 import { LookupBusyError } from '../../service/lookupCache.js';
 import WeatherService, { CityNotFoundError } from '../../service/weatherService.js';
+import { visitorKey } from '../../visitorAddress.js';
 import { limitPerMinute } from './weatherLimit.js';
 
 const router = Router();
@@ -23,11 +24,11 @@ router.get('/locations', limitPerMinute(20), async (req, res) => {
     res.status(400).json({ message: 'Enter a city name of up to 200 characters.' });
     return;
   }
-  res.json(await WeatherService.searchLocations(query));
+  res.json(await WeatherService.searchLocations(query, visitorKey(req)));
 });
 
-// A search can take three weather calls, so one visitor gets at most half of the free plan's 60.
-router.post('/', limitPerMinute(10), async (req, res) => {
+// Only stops hammering. What a visitor may spend on real weather calls is counted in callBudget.ts.
+router.post('/', limitPerMinute(30), async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
       (body.cityName !== undefined && !validName(body.cityName))) {
@@ -41,14 +42,14 @@ router.post('/', limitPerMinute(10), async (req, res) => {
       res.status(400).json({ message: 'Enter valid latitude and longitude.' });
       return;
     }
-    res.json(await WeatherService.getWeatherForCoordinates(lat, lon));
+    res.json(await WeatherService.getWeatherForCoordinates(lat, lon, visitorKey(req)));
     return;
   }
   if (!validName(body.cityName)) {
     res.status(400).json({ message: 'Enter a city name of up to 200 characters.' });
     return;
   }
-  res.json(await WeatherService.getWeatherForCity(body.cityName));
+  res.json(await WeatherService.getWeatherForCity(body.cityName, visitorKey(req)));
 });
 
 const weatherError: ErrorRequestHandler = (error, _req, res, _next) => {
@@ -58,6 +59,10 @@ const weatherError: ErrorRequestHandler = (error, _req, res, _next) => {
   }
   if (error instanceof LookupBusyError) {
     res.status(503).json({ message: 'Too many searches. Try again shortly.' });
+    return;
+  }
+  if (error instanceof VisitorBudgetError) {
+    res.set('Retry-After', String(error.waitSeconds)).status(429).json({ message: error.message });
     return;
   }
   if (error instanceof CallBudgetError) {

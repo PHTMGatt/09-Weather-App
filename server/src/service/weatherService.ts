@@ -111,8 +111,8 @@ class WeatherService {
     }
   }
 
-  private async fetchJson<T>(query: string, purpose: 'forecast' | 'suggestion' = 'forecast'): Promise<T> {
-    spendCall(purpose);
+  private async fetchJson<T>(query: string, visitor: string, purpose: 'forecast' | 'suggestion' = 'forecast'): Promise<T> {
+    spendCall(purpose, visitor);
     const response = await fetch(query, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) {
       await response.body?.cancel();
@@ -151,8 +151,8 @@ class WeatherService {
     return `${this.baseURL}/data/2.5/weather?lat=${coordinates.lat}&lon=${coordinates.lon}&units=imperial&appid=${this.apiKey}`;
   }
 
-  private async fetchLocationData(query: string): Promise<GeocodeLocation> {
-    const data = await this.fetchJson<GeocodeLocation[]>(query);
+  private async fetchLocationData(query: string, visitor: string): Promise<GeocodeLocation> {
+    const data = await this.fetchJson<GeocodeLocation[]>(query, visitor);
 
     if (!Array.isArray(data)) throw new Error('Invalid location data.');
     if (data.length === 0) throw new CityNotFoundError();
@@ -161,14 +161,15 @@ class WeatherService {
   }
 
   private async fetchWeatherData(
-    coordinates: Coordinates
+    coordinates: Coordinates,
+    visitor: string
   ): Promise<Weather[]> {
     const [currentData, forecastData] = await Promise.all([
       this.fetchJson<OpenWeatherCurrentResponse>(
-        this.buildCurrentWeatherQuery(coordinates)
+        this.buildCurrentWeatherQuery(coordinates), visitor
       ),
       this.fetchJson<OpenWeatherForecastResponse>(
-        this.buildForecastQuery(coordinates)
+        this.buildForecastQuery(coordinates), visitor
       ),
     ]);
 
@@ -245,7 +246,8 @@ class WeatherService {
     return forecastArray;
   }
 
-  async searchLocations(query: string): Promise<LocationSuggestion[]> {
+  // `visitor` pays for the calls a lookup really makes (see callBudget.ts).
+  async searchLocations(query: string, visitor: string): Promise<LocationSuggestion[]> {
     this.ensureConfigured();
 
     const cleanQuery = query?.trim();
@@ -255,12 +257,12 @@ class WeatherService {
 
     const location = this.normalizeGeocodeLocation(cleanQuery);
     return this.suggestions.get(location.toLowerCase(), () =>
-      this.fetchSuggestions(location)
+      this.fetchSuggestions(location, visitor)
     );
   }
 
-  private async fetchSuggestions(query: string): Promise<LocationSuggestion[]> {
-    const locations = await this.fetchJson<GeocodeLocation[]>(this.buildGeocodeQuery(query, 5), 'suggestion');
+  private async fetchSuggestions(query: string, visitor: string): Promise<LocationSuggestion[]> {
+    const locations = await this.fetchJson<GeocodeLocation[]>(this.buildGeocodeQuery(query, 5), visitor, 'suggestion');
 
     const seen = new Set<string>();
 
@@ -295,7 +297,8 @@ class WeatherService {
 
   async getWeatherForCoordinates(
     lat: number,
-    lon: number
+    lon: number,
+    visitor: string
   ): Promise<Weather[]> {
     this.ensureConfigured();
 
@@ -303,10 +306,10 @@ class WeatherService {
       throw new Error('Valid coordinates are required.');
     }
 
-    return this.weather.get(`coords:${lat},${lon}`, () => this.fetchWeatherData({ lat, lon }));
+    return this.weather.get(`coords:${lat},${lon}`, () => this.fetchWeatherData({ lat, lon }, visitor));
   }
 
-  async getWeatherForCity(city: string): Promise<Weather[]> {
+  async getWeatherForCity(city: string, visitor: string): Promise<Weather[]> {
     this.ensureConfigured();
 
     const cleanCity = city?.trim();
@@ -316,8 +319,8 @@ class WeatherService {
 
     const location = this.normalizeGeocodeLocation(cleanCity);
     return this.weather.get(`city:${location.toLowerCase()}`, async () => {
-      const coordinates = await this.fetchLocationData(this.buildGeocodeQuery(location));
-      return this.fetchWeatherData(coordinates);
+      const coordinates = await this.fetchLocationData(this.buildGeocodeQuery(location), visitor);
+      return this.fetchWeatherData(coordinates, visitor);
     });
   }
 }
