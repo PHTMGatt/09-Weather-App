@@ -222,13 +222,21 @@ const cancelSuggestionRequest = (): void => {
   suggestionController?.abort();
 };
 
+const clearActiveSuggestion = (): void => {
+  activeSuggestionIndex = -1;
+  searchInput.removeAttribute('aria-activedescendant');
+  suggestionsContainer.querySelectorAll('.location-suggestion').forEach((button) => {
+    button.classList.remove('is-active');
+    button.setAttribute('aria-selected', 'false');
+  });
+};
+
 // Also drops a list still on its way, so it can't open over the result of a quick search.
 const hideSuggestions = (): void => {
   cancelSuggestionRequest();
   suggestionsContainer.hidden = true;
   searchInput.setAttribute('aria-expanded', 'false');
-  searchInput.removeAttribute('aria-activedescendant');
-  activeSuggestionIndex = -1;
+  clearActiveSuggestion();
 };
 
 const updateActiveSuggestion = (nextIndex: number): void => {
@@ -294,6 +302,8 @@ const queueLocationSuggestions = (): void => {
   const query = searchInput.value.trim();
 
   cancelSuggestionRequest();
+  // New text was typed, so Enter must search that and not the place highlighted before.
+  clearActiveSuggestion();
 
   if (query.length < 2) {
     suggestions = [];
@@ -302,19 +312,20 @@ const queueLocationSuggestions = (): void => {
   }
 
   suggestionTimer = window.setTimeout(async () => {
-    suggestionController = new AbortController();
+    const controller = new AbortController();
+    suggestionController = controller;
 
     try {
       const locations = await fetchLocationSuggestions(
         query,
-        suggestionController.signal
+        controller.signal
       );
 
-      if (searchInput.value.trim() === query) {
+      if (!controller.signal.aborted && searchInput.value.trim() === query) {
         renderLocationSuggestions(locations);
       }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+    } catch {
+      if (controller.signal.aborted) return;
       hideSuggestions();
     }
   }, 250);

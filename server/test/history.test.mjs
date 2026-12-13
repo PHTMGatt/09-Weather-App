@@ -18,6 +18,9 @@ class Element {
   className = '';
   hidden = true;
   addEventListener(name, handler) { this.handlers[name] = handler; }
+  querySelectorAll(selector) { return this.children.filter(child => child.closest(selector)); }
+  classList = { toggle() {}, remove() {} };
+  scrollIntoView() {}
   setAttribute() {}
   removeAttribute() {}
   append(...elements) { this.children.push(...elements); }
@@ -64,6 +67,13 @@ function page(storage, suggest = async () => Response.json([])) {
     },
     async pause() {
       for (const [id, work] of [...timers]) { timers.delete(id); void work(); }
+      await settle();
+    },
+    async key(key) {
+      let prevented = false;
+      const input = element('search-input');
+      input.handlers.keydown({ key, preventDefault() { prevented = true; } });
+      if (key === 'Enter' && !prevented) await this.search(input.value);
       await settle();
     },
     async pick(index) {
@@ -186,4 +196,15 @@ test('history reopens the exact coordinates picked from autocomplete', async () 
   const other = page(browserStorage());
   await other.search(place.label);
   assert.deepEqual(other.searches, [{ cityName: place.label }]);
+});
+
+test('Enter searches the edited text after a suggestion was highlighted', async () => {
+  const city = { label: 'Detroit, US', name: 'Detroit', country: 'US', lat: 42, lon: -83 };
+  const view = page(browserStorage(), async () => Response.json([city]));
+  await view.type('Det', { pause: true });
+  await view.key('ArrowDown');
+  await view.type('Denver', { pause: false });
+  await view.key('Enter');
+  assert.deepEqual(view.searches, [{ cityName: 'Denver' }]);
+  assert.equal(view.listOpen(), false);
 });
