@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { locations, nextAddress, provider, weather } from './harness.mjs';
+import { deferred, locations, nextAddress, provider, weather } from './harness.mjs';
 
 // Each test starts two days later, so no limit carries over from the one before.
 let day = Math.ceil(Date.now() / 86_400_000) * 86_400_000;
@@ -197,20 +197,19 @@ test('a joined city search can use its own visitor allowance', async (t) => {
   t.after(() => { delete process.env.CALLS_PER_MINUTE; });
   const ip = nextAddress();
   assert.equal((await weather({ lat: 1, lon: 3 }, { ip })).status, 200);
-  let start, release;
-  const started = new Promise(resolve => { start = resolve; });
-  const gate = new Promise(resolve => { release = resolve; });
+  const started = deferred();
+  const gate = deferred();
   const calls = t.mock.method(globalThis, 'fetch', async url => {
-    start();
-    await gate;
+    started.resolve();
+    await gate.promise;
     return provider(url);
   });
   const city = newCity();
   const first = weather(city, { ip });
-  await started;
+  await started.promise;
   const others = [weather(city), weather(city)];
   await new Promise(resolve => setImmediate(resolve));
-  release();
+  gate.resolve();
   const results = await Promise.all([first, ...others]);
   assert.deepEqual(results.map(res => res.status), [429, 200, 200]);
   assert.equal(calls.mock.callCount(), 4, 'the waiting visitors share one retry');

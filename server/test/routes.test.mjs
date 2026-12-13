@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { test, mock } from 'node:test';
-import { locations, nextAddress, provider, request, weather } from './harness.mjs';
+import { deferred, locations, nextAddress, provider, request, weather } from './harness.mjs';
 
 // These tests make far more lookups than the free plan allows. limits.test.mjs covers the real limits.
 process.env.CALLS_PER_MINUTE = process.env.CALLS_PER_DAY = '1000000';
@@ -28,8 +28,8 @@ for (const [name, first, equivalent, count] of [
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
     let calls = 0;
-    const gate = Promise.withResolvers();
-    const started = Promise.withResolvers();
+    const gate = deferred();
+    const started = deferred();
     t.mock.method(globalThis, 'fetch', async (url) => {
       calls++;
       started.resolve();
@@ -212,8 +212,8 @@ test('a valid city search with no match tells the visitor to choose another city
 });
 
 test('pending lookups are bounded and capacity returns when they finish', async (t) => {
-  const full = Promise.withResolvers();
-  const release = Promise.withResolvers();
+  const full = deferred();
+  const release = deferred();
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (url) => {
     calls++;

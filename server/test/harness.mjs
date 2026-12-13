@@ -14,6 +14,13 @@ await import('../dist/server.js');
 const server = http.createServer(app);
 after(() => mock.restoreAll());
 
+// Promise.withResolvers, which Node 20 does not have.
+export function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 let address = 0;
 export const nextAddress = () => `2001:db8:0:${(++address).toString(16)}::1`;
 export function request(path, { method = 'GET', body, raw, ip = nextAddress(), type = 'application/json', headers } = {}) {
