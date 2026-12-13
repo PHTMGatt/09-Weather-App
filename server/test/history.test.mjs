@@ -28,7 +28,7 @@ class Element {
   closest(selector) { return this.className.split(' ').includes(selector.slice(1)) ? this : null; }
 }
 
-function page(storage, suggest = async () => Response.json([])) {
+function page(storage, suggest = async () => Response.json([]), forecast = () => Response.json([{ city: 'Howell' }])) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -51,14 +51,19 @@ function page(storage, suggest = async () => Response.json([])) {
     fetch: async (path, options) => {
       requests.push(path);
       if (path.startsWith('/api/weather/locations')) return suggest(options.signal);
-      if (path === '/api/weather/') searches.push(JSON.parse(options.body));
-      return Response.json(path === '/api/weather/' ? [{ city: 'Howell' }] : []);
+      assert.equal(path, '/api/weather/');
+      const body = JSON.parse(options.body);
+      searches.push(body);
+      return forecast(body);
     },
   };
   vm.runInNewContext(outputText, context);
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const rows = () => element('history').children.filter(row => row.children.length);
   return {
+    loading: () => element('search-button').disabled,
+    heading: () => element('search-title').textContent,
+    input: () => element('search-input').value,
     searches, requests, settle, listOpen: () => !element('location-suggestions').hidden, feedback: () => element('search-feedback').textContent, names: () => rows().map(row => row.children[0].textContent),
     async type(name, { pause }) {
       element('search-input').value = name;
@@ -207,4 +212,39 @@ test('Enter searches the edited text after a suggestion was highlighted', async 
   await view.key('Enter');
   assert.deepEqual(view.searches, [{ cityName: 'Denver' }]);
   assert.equal(view.listOpen(), false);
+});
+
+test('only the latest weather search changes the page and history', async () => {
+  for (const olderFirst of [true, false]) {
+    for (const fails of [true, false]) {
+      const pending = new Map();
+      const view = page(browserStorage(), undefined, ({ cityName }) =>
+        new Promise(resolve => pending.set(cityName, resolve)));
+      await view.search('Older');
+      await view.search('Latest');
+      const older = () => pending.get('Older')(fails
+        ? Response.json({ message: 'Earlier error' }, { status: 502 })
+        : Response.json([{ city: 'Older' }]));
+      const latest = () => pending.get('Latest')(Response.json([{ city: 'Latest' }]));
+      if (olderFirst) {
+        older();
+        await view.settle();
+        assert.equal(view.loading(), true, 'latest search is still loading');
+        assert.match(view.feedback(), /Loading weather for Latest/);
+        assert.deepEqual(view.names(), []);
+        assert.equal(view.heading(), '');
+        latest();
+      } else {
+        latest();
+        await view.settle();
+        older();
+      }
+      await view.settle();
+      assert.equal(view.loading(), false);
+      assert.equal(view.input(), 'Latest');
+      assert.equal(view.feedback(), 'Weather updated for Latest.');
+      assert.match(view.heading(), /Today in Latest/);
+      assert.deepEqual(view.names(), ['Latest']);
+    }
+  }
 });

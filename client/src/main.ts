@@ -36,6 +36,7 @@ const tempEl = document.getElementById('temp') as HTMLParagraphElement;
 const windEl = document.getElementById('wind') as HTMLParagraphElement;
 const humidityEl = document.getElementById('humidity') as HTMLParagraphElement;
 
+let latestSearch = 0;
 let suggestions: LocationSuggestion[] = [];
 let activeSuggestionIndex = -1;
 let suggestionTimer: number | undefined;
@@ -72,8 +73,8 @@ const requestJson = async <T>(url: string, options?: RequestInit): Promise<T> =>
 
 const fetchWeather = async (
   cityName: string,
-  location?: Pick<LocationSuggestion, 'lat' | 'lon'>
-): Promise<void> => {
+  location?: Coordinates
+): Promise<WeatherRecord[]> => {
   const weatherData = await requestJson<WeatherRecord[]>('/api/weather/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -87,8 +88,7 @@ const fetchWeather = async (
     throw new Error('No weather data was returned for that city.');
   }
 
-  renderCurrentWeather(weatherData[0]);
-  renderForecast(weatherData.slice(1, 6));
+  return weatherData;
 };
 
 const historyKey = 'weather.recentSearches';
@@ -335,9 +335,11 @@ const runWeatherSearch = async (
   cityName: string,
   location?: Coordinates
 ): Promise<void> => {
+  const search = ++latestSearch;
   const cleanCity = cityName.trim();
 
   if (!cleanCity) {
+    setLoading(false);
     setFeedback('Enter a city name to search.', 'error');
     searchInput.focus();
     return;
@@ -348,7 +350,10 @@ const runWeatherSearch = async (
   setFeedback(`Loading weather for ${cleanCity}…`);
 
   try {
-    await fetchWeather(cleanCity, location);
+    const weatherData = await fetchWeather(cleanCity, location);
+    if (search !== latestSearch) return;
+    renderCurrentWeather(weatherData[0]);
+    renderForecast(weatherData.slice(1, 6));
     const recent = readHistory();
     const entry = location ? { cityName: cleanCity, lat: location.lat, lon: location.lon } : cleanCity;
     const index = recent.findIndex(item => historyName(item) === cleanCity);
@@ -358,11 +363,12 @@ const runWeatherSearch = async (
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
     searchInput.value = cleanCity;
   } catch (error) {
+    if (search !== latestSearch) return;
     const message =
       error instanceof Error ? error.message : 'Unable to load weather right now.';
     setFeedback(message, 'error');
   } finally {
-    setLoading(false);
+    if (search === latestSearch) setLoading(false);
   }
 };
 
