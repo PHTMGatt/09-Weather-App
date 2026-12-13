@@ -39,6 +39,7 @@ interface OpenWeatherForecastItem {
 interface OpenWeatherForecastResponse {
   city: {
     name: string;
+    timezone?: number;
   };
   list: OpenWeatherForecastItem[];
 }
@@ -182,22 +183,15 @@ class WeatherService {
     }
 
     const currentWeather = this.parseCurrentWeather(currentData);
-    return this.buildForecastArray(currentWeather, forecastData.list);
+    return this.buildForecastArray(currentWeather, forecastData.list, forecastData.city.timezone ?? currentData.timezone);
   }
 
-  private formatDate(value: string): string {
-    const date = new Date(value.replace(' ', 'T') + 'Z');
-
-    return Number.isNaN(date.getTime())
-      ? value
-      : date.toLocaleDateString('en-US', {
-          weekday: 'short',
-          month: 'short',
-          day: 'numeric',
-        });
+  private formatDate(value: string, timezoneOffset: number): string {
+    const timestamp = Date.parse(value.replace(' ', 'T') + 'Z') / 1000;
+    return Number.isNaN(timestamp) ? value : this.formatLocalDate(timestamp, timezoneOffset);
   }
 
-  private formatLocalCurrentDate(timestamp: number, timezoneOffset: number): string {
+  private formatLocalDate(timestamp: number, timezoneOffset: number): string {
     const localDate = new Date((timestamp + timezoneOffset) * 1000);
 
     return localDate.toLocaleDateString('en-US', {
@@ -211,7 +205,7 @@ class WeatherService {
   private parseCurrentWeather(response: OpenWeatherCurrentResponse): Weather {
     return new Weather(
       response.name,
-      this.formatLocalCurrentDate(response.dt, response.timezone),
+      this.formatLocalDate(response.dt, response.timezone),
       response.weather[0]?.icon || '01d',
       response.weather[0]?.description || 'Weather conditions',
       response.main.temp,
@@ -222,7 +216,8 @@ class WeatherService {
 
   private buildForecastArray(
     currentWeather: Weather,
-    weatherData: OpenWeatherForecastItem[]
+    weatherData: OpenWeatherForecastItem[],
+    timezoneOffset: number
   ): Weather[] {
     const forecastArray = [currentWeather];
 
@@ -233,7 +228,7 @@ class WeatherService {
         forecastArray.push(
           new Weather(
             currentWeather.city,
-            this.formatDate(data.dt_txt),
+            this.formatDate(data.dt_txt, timezoneOffset),
             data.weather[0]?.icon || '01d',
             data.weather[0]?.description || 'Weather conditions',
             data.main.temp,

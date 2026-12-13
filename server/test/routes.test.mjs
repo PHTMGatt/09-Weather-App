@@ -233,3 +233,19 @@ test('pending lookups are bounded and capacity returns when they finish', async 
   }
   assert.equal((await locations('One more')).status, 200);
 });
+
+test('forecast cards show the calendar date in the city', async (t) => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname, searchParams } = new URL(url);
+    const timezone = Number(searchParams.get('lon')) > 0 ? 14 * 3600 : -5 * 3600;
+    const data = await provider(url).json();
+    if (pathname.endsWith('/forecast')) data.city.timezone = timezone;
+    else data.timezone = timezone;
+    return Response.json(data);
+  });
+  for (const [lon, date] of [[157, 'Sun, Dec 13'], [-75, 'Sat, Dec 12']]) {
+    const reply = await weather({ lat: 2, lon });
+    assert.equal(reply.status, 200);
+    assert.equal(JSON.parse(reply.text)[1].date, date);
+  }
+});
