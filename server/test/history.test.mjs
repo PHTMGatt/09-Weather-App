@@ -16,6 +16,7 @@ class Element {
   value = '';
   textContent = '';
   className = '';
+  hidden = true;
   addEventListener(name, handler) { this.handlers[name] = handler; }
   setAttribute() {}
   removeAttribute() {}
@@ -24,7 +25,7 @@ class Element {
   closest(selector) { return this.className.split(' ').includes(selector.slice(1)) ? this : null; }
 }
 
-function page(storage) {
+function page(storage, suggest = async () => Response.json([])) {
   const elements = new Map();
   function element(id) {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -34,12 +35,18 @@ function page(storage) {
   const document = {
     getElementById: element, querySelector: element, createElement: () => new Element(), addEventListener() {},
   };
-  const window = { get localStorage() { return storage(); } };
+  const timers = new Map();
+  const window = {
+    get localStorage() { return storage(); },
+    setTimeout(work) { timers.set(timers.size + 1, work); return timers.size; },
+    clearTimeout(id) { timers.delete(id); },
+  };
   const context = {
     exports: {}, require(id) { assert.ok(id.endsWith('.css')); }, window, document,
-    HTMLElement: Element, get localStorage() { return storage(); },
-    fetch: async (path) => {
+    HTMLElement: Element, AbortController, DOMException, get localStorage() { return storage(); },
+    fetch: async (path, options) => {
       requests.push(path);
+      if (path.startsWith('/api/weather/locations')) return suggest(options.signal);
       return Response.json(path === '/api/weather/' ? [{ city: 'Howell' }] : []);
     },
   };
@@ -47,7 +54,16 @@ function page(storage) {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const rows = () => element('history').children.filter(row => row.children.length);
   return {
-    requests, settle, feedback: () => element('search-feedback').textContent, names: () => rows().map(row => row.children[0].textContent),
+    requests, settle, listOpen: () => !element('location-suggestions').hidden, feedback: () => element('search-feedback').textContent, names: () => rows().map(row => row.children[0].textContent),
+    async type(name, { pause }) {
+      element('search-input').value = name;
+      element('search-input').handlers.input();
+      if (pause) await this.pause();
+    },
+    async pause() {
+      for (const [id, work] of [...timers]) { timers.delete(id); void work(); }
+      await settle();
+    },
     async search(name) {
       element('search-input').value = name;
       element('search-form').handlers.submit({ preventDefault() {} });
@@ -123,4 +139,28 @@ test('the browser saves only its 50 most recent distinct searches', async () => 
   await reopened.settle();
   assert.equal(reopened.names().length, 50);
   assert.equal(reopened.names().at(-1), 'Town 1');
+});
+
+test('a search is not covered by suggestions that arrive after it', async () => {
+  const detroit = () => Response.json([{ name: 'Detroit', state: 'Michigan', country: 'US', lat: 42, lon: -83 }]);
+  const waiting = page(browserStorage(), async () => detroit());
+  await waiting.type('Detroit', { pause: true });
+  assert.ok(waiting.listOpen(), 'a pause in typing opens the list');
+
+  const quick = page(browserStorage(), async () => detroit());
+  await quick.type('Detroit', { pause: false });
+  await quick.search('Detroit');
+  await quick.pause();
+  assert.equal(quick.listOpen(), false, 'searched before the list was asked for');
+
+  let answer;
+  const slow = page(browserStorage(), (signal) => new Promise((resolve, reject) => {
+    answer = () => resolve(detroit());
+    signal.addEventListener('abort', () => reject(signal.reason));
+  }));
+  await slow.type('Detroit', { pause: true });
+  await slow.search('Detroit');
+  answer();
+  await slow.settle();
+  assert.equal(slow.listOpen(), false, 'searched while the list was on its way');
 });

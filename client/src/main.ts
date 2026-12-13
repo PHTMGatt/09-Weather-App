@@ -204,7 +204,14 @@ const renderSearchHistory = (historyList: string[]): void => {
   });
 };
 
+const cancelSuggestionRequest = (): void => {
+  window.clearTimeout(suggestionTimer);
+  suggestionController?.abort();
+};
+
+// Also drops a list still on its way, so it can't open over the result of a quick search.
 const hideSuggestions = (): void => {
+  cancelSuggestionRequest();
   suggestionsContainer.hidden = true;
   searchInput.setAttribute('aria-expanded', 'false');
   searchInput.removeAttribute('aria-activedescendant');
@@ -273,8 +280,7 @@ const renderLocationSuggestions = (locations: LocationSuggestion[]): void => {
 const queueLocationSuggestions = (): void => {
   const query = searchInput.value.trim();
 
-  window.clearTimeout(suggestionTimer);
-  suggestionController?.abort();
+  cancelSuggestionRequest();
 
   if (query.length < 2) {
     suggestions = [];
