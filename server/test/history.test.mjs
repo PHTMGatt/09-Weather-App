@@ -32,6 +32,7 @@ function page(storage, suggest = async () => Response.json([])) {
     return elements.get(id);
   }
   const requests = [];
+  const searches = [];
   const document = {
     getElementById: element, querySelector: element, createElement: () => new Element(), addEventListener() {},
   };
@@ -47,6 +48,7 @@ function page(storage, suggest = async () => Response.json([])) {
     fetch: async (path, options) => {
       requests.push(path);
       if (path.startsWith('/api/weather/locations')) return suggest(options.signal);
+      if (path === '/api/weather/') searches.push(JSON.parse(options.body));
       return Response.json(path === '/api/weather/' ? [{ city: 'Howell' }] : []);
     },
   };
@@ -54,7 +56,7 @@ function page(storage, suggest = async () => Response.json([])) {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const rows = () => element('history').children.filter(row => row.children.length);
   return {
-    requests, settle, listOpen: () => !element('location-suggestions').hidden, feedback: () => element('search-feedback').textContent, names: () => rows().map(row => row.children[0].textContent),
+    searches, requests, settle, listOpen: () => !element('location-suggestions').hidden, feedback: () => element('search-feedback').textContent, names: () => rows().map(row => row.children[0].textContent),
     async type(name, { pause }) {
       element('search-input').value = name;
       element('search-input').handlers.input();
@@ -62,6 +64,11 @@ function page(storage, suggest = async () => Response.json([])) {
     },
     async pause() {
       for (const [id, work] of [...timers]) { timers.delete(id); void work(); }
+      await settle();
+    },
+    async pick(index) {
+      const list = element('location-suggestions');
+      list.handlers.click({ target: list.children[index] });
       await settle();
     },
     async search(name) {
@@ -163,4 +170,20 @@ test('a search is not covered by suggestions that arrive after it', async () => 
   answer();
   await slow.settle();
   assert.equal(slow.listOpen(), false, 'searched while the list was on its way');
+});
+
+test('history reopens the exact coordinates picked from autocomplete', async () => {
+  const storage = browserStorage();
+  const place = { name: 'Paris', country: 'US', label: 'Paris, US', lat: 33.66, lon: -95.55 };
+  const first = page(storage, async () => Response.json([place]));
+  await first.type('Paris', { pause: true });
+  await first.pick(0);
+  const expected = { cityName: place.label, lat: place.lat, lon: place.lon };
+  assert.deepEqual(first.searches, [expected]);
+  const reopened = page(storage);
+  await reopened.click(0, 0);
+  assert.deepEqual(reopened.searches, [expected]);
+  const other = page(browserStorage());
+  await other.search(place.label);
+  assert.deepEqual(other.searches, [{ cityName: place.label }]);
 });
