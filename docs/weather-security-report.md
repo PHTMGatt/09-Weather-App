@@ -1,21 +1,33 @@
 # Weather dashboard security fixes
 
+## Third review, 2026-12-13
+
+Two reviewers found that the limits below got in the way of ordinary visitors, and that some checks could pass when they should not. Each fix has a test in `server/test`, and the full suite passes 55 of 55.
+
+| Gap | Change |
+| --- | --- |
+| City suggestions stopped at the third city typed within a minute | The page waits for a half-second pause in typing, up from a quarter. If someone types on after that, the wait doubles for that city, up to four seconds. A city now takes one request at an ordinary pace and at most four at a very slow one. When suggestions really are paused, the page says so, and searching still works. |
+| One visitor's searches switched off suggestions for everyone, for the minute or the day | [Suggestions](../server/src/service/callBudget.ts) still get at most half of the shared calls, but only suggestions count toward that half. One visitor can use at most half of the minute and, new, half of the day. The totals are unchanged: 60 a minute and 32,000 a day. |
+| A broken provider answer was shown as weather and kept for five minutes | [A forecast](../server/src/service/weatherService.ts) needs current conditions and five days, each with real numbers. A list of places needs a name and coordinates for each. Anything else is an error and is not kept. |
+| The tests passed without a home page | CI builds the page before the tests, and a test loads the page, its script and its stylesheet. |
+| The smoke check could pass while the provider was down | [Each run](../scripts/smoke.sh) asks for a new place, checks for six days of temperatures and fails on a cut transfer. |
+
+Still open: the counts live in memory. A restart, or a free Render service waking from sleep, starts them again, so a month inside the free plan is not guaranteed. Two determined visitors together can still use up a minute or a day for everyone. Render's live headers and its visitor addresses have not been checked.
+
 ## Second review, 2026-12-12
 
-A second reviewer found gaps in the first round below. Each one has a test in `server/test` that failed before its fix. The suite passes 33 of 33.
+A second reviewer found gaps in the first round below. Each one has a test in `server/test` that failed before its fix. The third review above changed some of these numbers.
 
 | Gap | Change |
 | --- | --- |
 | One visitor could spend 90 OpenWeather calls a minute | [One budget](../server/src/service/callBudget.ts) for all visitors, checked before every call: 60 a minute and 32,000 a day. Cities already looked up keep working when it runs out. |
-| Typing used up a visitor's searches | Suggestions get at most half of the shared budget. One visitor can use at most 30 of the 60 calls in any 60 seconds, 15 of them for suggestions. Only real OpenWeather calls count, so opening a saved city again is free. |
+| Typing used up a visitor's searches | Suggestions get at most half of the shared budget. One visitor can use at most 30 of the 60 calls in any 60 seconds, 15 of them for suggestions. Only real OpenWeather calls count, so opening a saved city again within five minutes is free. |
 | One visitor with many IPv6 addresses got many allowances | An IPv6 /64 network counts as [one visitor](../server/src/visitorAddress.ts). |
 | Visitors could share one address behind Render's proxies | On Render the limit uses `CF-Connecting-IP`, as [Render's guide](https://render.com/articles/host-pocketbase-on-render) describes. The header is ignored anywhere else. |
 | A full address list turned new visitors away | The oldest address is forgotten instead. |
 | A missing `API_KEY` passed every check | The server does not start without it, and the smoke check makes a real city search. |
 | A city of only commas spent a call | It gets a 400 before any call. |
 | A removed search could return after a reload | The page says so when the browser could not save the change. |
-
-Still open: the budget lives in memory, so a restart resets it, and a few determined visitors together can still use it up for everyone. Render's live headers have not been checked.
 
 ## First round
 

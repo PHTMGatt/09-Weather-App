@@ -25,7 +25,7 @@ Search any city and get today's conditions plus a 5-day forecast, with live city
 
 ## Getting started
 
-Requires Node.js 20.19+ or 22.12+ (the client builds with Vite 7) and a free OpenWeather API key.
+Requires Node.js 22.12 or newer (the client builds with Vite 8) and a free OpenWeather API key.
 
 ```bash
 git clone https://github.com/PHTMGatt/09-Weather-App.git
@@ -38,16 +38,20 @@ npm start                    # serves the built app on http://localhost:3001
 
 For development with auto-reload, run `npm run start:dev` (Vite dev server for the client, API on port 3001).
 
+To run the tests, build first, because they check the built page: `npm run build`, then `npm test --prefix server`.
+
 ### Environment variables
 
 | Name | Required | Description |
 | --- | --- | --- |
 | `API_KEY` | yes | Your OpenWeather API key. Without it the server says so and does not start. |
 | `CALLS_PER_MINUTE` | no | The most OpenWeather calls a minute for all visitors together. Defaults to `60`, the free plan's limit. `0` turns the calls off. |
-| `CALLS_PER_DAY` | no | The same for one day (UTC). Defaults to `32000`, which keeps a month under the free plan's 1,000,000. |
+| `CALLS_PER_DAY` | no | The same for one day (UTC). Defaults to `32000`, about a 31st of the free plan's 1,000,000 a month. |
 | `PORT` | no | Port for the Express server. Defaults to `3001`; Render sets it automatically. |
 
-The server counts these calls in memory, so a restart starts the count again. `.env` files are git-ignored. Never commit a real key.
+City suggestions can use at most half of these calls, and one visitor at most half. When suggestions pause, the page says so and searching still works.
+
+The server counts calls in memory. A restart, or a free Render service waking from sleep, starts the count again, so these limits do not guarantee that a month stays inside the free plan. `.env` files are git-ignored. Never commit a real key.
 
 ## Deploying to Render
 
