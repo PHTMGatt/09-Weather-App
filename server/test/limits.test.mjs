@@ -216,3 +216,53 @@ test('a joined city search can use its own visitor allowance', async (t) => {
   assert.equal((await weather(newCity())).status, 503, 'the total minute limit still holds');
   assert.equal(calls.mock.callCount(), 4);
 });
+
+test('one visitor does not switch off another visitor\'s suggestions', async (t) => {
+  const wait = clock(t);
+  const calls = t.mock.method(globalThis, 'fetch', provider);
+  const typing = async (ip) => { for (let i = 0; i < 20; i++) await locations(newCity().cityName, { ip }); };
+  const searching = async (ip) => { for (let i = 0; i < 20; i++) await weather(newCity(), { ip }); };
+  for (const actions of [[searching], [typing], [typing, searching], [searching, typing]]) {
+    const before = calls.mock.callCount();
+    const ip = nextAddress();
+    for (const act of actions) await act(ip);
+    assert.ok(calls.mock.callCount() - before <= 30, 'one visitor gets at most half');
+    assert.equal((await locations(newCity().cityName)).status, 200);
+    assert.equal((await weather(newCity())).status, 200);
+    wait(60_001);
+  }
+});
+
+test('forecasts do not switch off suggestions for the day', async (t) => {
+  process.env.CALLS_PER_DAY = '6';
+  t.after(() => { delete process.env.CALLS_PER_DAY; });
+  const wait = clock(t);
+  const calls = t.mock.method(globalThis, 'fetch', provider);
+  assert.equal((await weather(newCity())).status, 200);
+  wait(61_000);
+  for (const status of [200, 200, 200, 503]) assert.equal((await locations(newCity().cityName)).status, status);
+  assert.equal(calls.mock.callCount(), 6);
+});
+
+test('one visitor alone cannot use up the day for everyone', async (t) => {
+  process.env.CALLS_PER_DAY = '24';
+  t.after(() => { delete process.env.CALLS_PER_DAY; });
+  const wait = clock(t);
+  const calls = t.mock.method(globalThis, 'fetch', provider);
+  const ip = nextAddress();
+  for (let i = 0; i < 8; i++) await locations(newCity().cityName, { ip });
+  assert.equal(calls.mock.callCount(), 6, 'a quarter of the day for suggestions');
+  let last;
+  for (let i = 0; i < 5; i++) {
+    wait(61_000);
+    last = await weather(newCity(), { ip });
+  }
+  assert.equal(calls.mock.callCount(), 12, 'half of the day in all');
+  assert.equal(last.status, 429);
+  assert.match(message(last), /tomorrow/);
+  assert.equal(Number(last.headers['retry-after']), 86_400 - 5 * 61);
+  assert.equal((await locations(newCity().cityName)).status, 200);
+  assert.equal((await weather(newCity())).status, 200);
+  wait(86_400_000);
+  assert.equal((await weather(newCity(), { ip })).status, 200);
+});

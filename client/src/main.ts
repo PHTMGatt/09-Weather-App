@@ -40,6 +40,13 @@ let latestSearch = 0;
 let suggestions: LocationSuggestion[] = [];
 let activeSuggestionIndex = -1;
 let suggestionTimer: number | undefined;
+
+// Each request for suggestions can cost one of the weather calls all visitors share, so it waits for a
+// pause in typing. Typing on after a request means the pause was too short, so it doubles for that city.
+const firstPause = 500;
+const longestPause = 4000;
+let suggestionPause = firstPause;
+const suggestionsPaused = 'City suggestions are paused for now. You can still type a city and press Search.';
 let suggestionController: AbortController | null = null;
 
 const setFeedback = (
@@ -312,12 +319,14 @@ const queueLocationSuggestions = (): void => {
   clearActiveSuggestion();
 
   if (query.length < 2) {
+    suggestionPause = firstPause;
     suggestions = [];
     hideSuggestions();
     return;
   }
 
   suggestionTimer = window.setTimeout(async () => {
+    suggestionPause = Math.min(suggestionPause * 2, longestPause);
     const controller = new AbortController();
     suggestionController = controller;
 
@@ -329,12 +338,14 @@ const queueLocationSuggestions = (): void => {
 
       if (!controller.signal.aborted && searchInput.value.trim() === query) {
         renderLocationSuggestions(locations);
+        if (feedbackEl.textContent === suggestionsPaused) setFeedback();
       }
     } catch {
       if (controller.signal.aborted) return;
       hideSuggestions();
+      setFeedback(suggestionsPaused);
     }
-  }, 250);
+  }, suggestionPause);
 };
 
 const runWeatherSearch = async (
@@ -352,6 +363,7 @@ const runWeatherSearch = async (
   }
 
   hideSuggestions();
+  suggestionPause = firstPause;
   setLoading(true);
   setFeedback(`Loading weather for ${cleanCity}…`);
 

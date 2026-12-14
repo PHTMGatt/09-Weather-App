@@ -50,9 +50,11 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
     getElementById: element, querySelector: element, createElement, addEventListener() {},
   };
   const timers = new Map();
+  let now = 0;
+  let timerId = 0;
   const window = {
     get localStorage() { return storage(); },
-    setTimeout(work) { timers.set(timers.size + 1, work); return timers.size; },
+    setTimeout(work, ms) { timers.set(++timerId, { work, due: now + ms }); return timerId; },
     clearTimeout(id) { timers.delete(id); },
   };
   const context = {
@@ -80,8 +82,11 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
       element('search-input').handlers.input();
       if (pause) await this.pause();
     },
-    async pause() {
-      for (const [id, work] of [...timers]) { timers.delete(id); void work(); }
+    async pause(ms = 60_000) {
+      now += ms;
+      for (const [id, { work, due }] of [...timers]) {
+        if (due <= now) { timers.delete(id); void work(); }
+      }
       await settle();
     },
     async key(key) {
@@ -287,4 +292,57 @@ test('keyboard removal focuses the next row, previous row or search field', asyn
   assert.equal(view.focusedControl(), 'Third');
   await view.click(0, 1, 0);
   assert.equal(view.focusedControl(), 'search');
+});
+
+const detroitList = () => Response.json([{ name: 'Detroit', state: 'Michigan', country: 'US', lat: 42, lon: -83 }]);
+
+test('typing at any steady pace asks for few suggestions and still ends with the list', async () => {
+  for (const [gap, most] of [[200, 1], [400, 1], [700, 2], [1000, 3], [2000, 4]]) {
+    const view = page(browserStorage(), async () => detroitList());
+    for (const city of ['San Francisco', 'Los Angeles', 'Chicago', 'Grand Rapids', 'Traverse City']) {
+      const before = view.requests.length;
+      for (let end = 1; end <= city.length; end++) {
+        await view.type(city.slice(0, end), { pause: false });
+        await view.pause(gap);
+      }
+      await view.pause(4000);
+      const label = `${city}, one letter every ${gap} ms`;
+      assert.ok(view.listOpen(), label);
+      assert.equal(view.requests.at(-1), '/api/weather/locations?q=' + encodeURIComponent(city), label);
+      const asked = view.requests.length - before;
+      assert.ok(asked <= most, `${label}: asked ${asked} times`);
+      await view.search(city);
+    }
+  }
+});
+
+test('a search or an empty box starts the next city with the short wait', async () => {
+  const view = page(browserStorage(), async () => detroitList());
+  for (const startAgain of [() => view.search('Detroit'), () => view.type('', { pause: false })]) {
+    for (const text of ['De', 'Det', 'Detr', 'Detro']) await view.type(text, { pause: true });
+    await startAgain();
+    await view.type('Detroit', { pause: false });
+    await view.pause(499);
+    assert.equal(view.listOpen(), false);
+    await view.pause(1);
+    assert.equal(view.listOpen(), true);
+  }
+});
+
+test('paused suggestions say so, and searching still works', async () => {
+  let paused = true;
+  const view = page(browserStorage(), async () =>
+    paused ? Response.json({ message: 'Busy' }, { status: 503 }) : detroitList());
+  await view.type('Detroit', { pause: true });
+  assert.equal(view.listOpen(), false);
+  assert.match(view.feedback(), /suggestions are paused/i);
+  assert.match(view.feedback(), /search/i);
+  paused = false;
+  await view.type('Detroi', { pause: true });
+  assert.ok(view.listOpen());
+  assert.equal(view.feedback(), '', 'the message goes away when suggestions are back');
+  paused = true;
+  await view.type('Detroit', { pause: true });
+  await view.search('Detroit');
+  assert.equal(view.feedback(), 'Weather updated for Detroit.');
 });
