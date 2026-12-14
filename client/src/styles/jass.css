@@ -325,6 +325,7 @@ aside {
 }
 
 #search-feedback {
+  overflow-wrap: anywhere;
   min-height: 1.25rem;
   margin: 0.7rem 0 0;
   color: var(--muted);

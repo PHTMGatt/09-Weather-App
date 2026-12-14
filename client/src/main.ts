@@ -11,11 +11,6 @@ interface WeatherRecord {
   humidity: number;
 }
 
-interface HistoryCity {
-  id: string;
-  name: string;
-}
-
 interface LocationSuggestion {
   name: string;
   state?: string;
@@ -41,9 +36,19 @@ const tempEl = document.getElementById('temp') as HTMLParagraphElement;
 const windEl = document.getElementById('wind') as HTMLParagraphElement;
 const humidityEl = document.getElementById('humidity') as HTMLParagraphElement;
 
+let latestSearch = 0;
+// Names removed from recent searches since the latest search began, so its reply can't bring one back.
+const removedWhileLoading = new Set<string>();
 let suggestions: LocationSuggestion[] = [];
 let activeSuggestionIndex = -1;
 let suggestionTimer: number | undefined;
+
+// Each request for suggestions can cost one of the weather calls all visitors share, so it waits for a
+// pause in typing. Typing on after a request means the pause was too short, so it doubles for that city.
+const firstPause = 500;
+const longestPause = 4000;
+let suggestionPause = firstPause;
+const suggestionsPaused = 'City suggestions are paused for now. You can still type a city and press Search.';
 let suggestionController: AbortController | null = null;
 
 const setFeedback = (
@@ -77,8 +82,8 @@ const requestJson = async <T>(url: string, options?: RequestInit): Promise<T> =>
 
 const fetchWeather = async (
   cityName: string,
-  location?: Pick<LocationSuggestion, 'lat' | 'lon'>
-): Promise<void> => {
+  location?: Coordinates
+): Promise<WeatherRecord[]> => {
   const weatherData = await requestJson<WeatherRecord[]>('/api/weather/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -92,12 +97,65 @@ const fetchWeather = async (
     throw new Error('No weather data was returned for that city.');
   }
 
-  renderCurrentWeather(weatherData[0]);
-  renderForecast(weatherData.slice(1, 6));
+  return weatherData;
 };
 
-const fetchSearchHistory = async (): Promise<HistoryCity[]> =>
-  requestJson<HistoryCity[]>('/api/weather/history');
+const historyKey = 'weather.recentSearches';
+const historyLimit = 50;
+type Coordinates = Pick<LocationSuggestion, 'lat' | 'lon'>;
+interface HistoryEntry {
+  cityName: string;
+  order: number;
+  location?: Coordinates;
+}
+
+const parseHistoryEntry = (value: unknown, index: number): HistoryEntry[] => {
+  const entry = typeof value === 'string' ? { cityName: value } : value;
+  if (!entry || typeof entry !== 'object') return [];
+  const { cityName, order, location } = entry as Partial<HistoryEntry>;
+  if (typeof cityName !== 'string' || cityName.length > 200 || !cityName.trim()) return [];
+
+  const item = { cityName, order: typeof order === 'number' && Number.isSafeInteger(order) ? order : index };
+  const { lat, lon } = location ?? entry as Partial<Coordinates>;
+  if (lat === undefined && lon === undefined) return [item];
+  if (typeof lat !== 'number' || Math.abs(lat) > 90 || typeof lon !== 'number' || Math.abs(lon) > 180) return [];
+  return [{ ...item, location: { lat, lon } }];
+};
+
+let sessionHistory: HistoryEntry[] = [];
+let storageAvailable = true;
+
+const readHistory = (): HistoryEntry[] => {
+  if (!storageAvailable) return sessionHistory;
+  let saved: string | null;
+  try {
+    saved = window.localStorage.getItem(historyKey);
+  } catch {
+    storageAvailable = false;
+    return sessionHistory;
+  }
+  try {
+    const entries: unknown = JSON.parse(saved ?? '[]');
+    sessionHistory = Array.isArray(entries) ? entries.slice(-historyLimit).flatMap(parseHistoryEntry) : [];
+  } catch {
+    sessionHistory = [];
+  }
+  return sessionHistory;
+};
+
+// Returns false when the browser could not store the change, so it lasts only for this page.
+const saveHistory = (entries: HistoryEntry[]): boolean => {
+  sessionHistory = entries.slice(-historyLimit);
+  if (storageAvailable) {
+    try {
+      window.localStorage.setItem(historyKey, JSON.stringify(sessionHistory));
+    } catch {
+      storageAvailable = false;
+    }
+  }
+  renderSearchHistory(sessionHistory);
+  return storageAvailable;
+};
 
 const fetchLocationSuggestions = async (
   query: string,
@@ -107,16 +165,6 @@ const fetchLocationSuggestions = async (
     `/api/weather/locations?q=${encodeURIComponent(query)}`,
     { signal }
   );
-
-const deleteCityFromHistory = async (id: string): Promise<void> => {
-  const response = await fetch(`/api/weather/history/${id}`, {
-    method: 'DELETE',
-  });
-
-  if (!response.ok) {
-    throw new Error('Could not remove that city from search history.');
-  }
-};
 
 const renderCurrentWeather = (currentWeather: WeatherRecord): void => {
   const { city, date, icon, iconDescription, tempF, windSpeed, humidity } =
@@ -167,7 +215,7 @@ const renderForecastCard = (forecast: WeatherRecord): void => {
   forecastContainer.append(col);
 };
 
-const renderSearchHistory = (historyList: HistoryCity[]): void => {
+const renderSearchHistory = (historyList: HistoryEntry[]): void => {
   searchHistoryContainer.replaceChildren();
 
   if (!historyList.length) {
@@ -178,16 +226,32 @@ const renderSearchHistory = (historyList: HistoryCity[]): void => {
     return;
   }
 
-  [...historyList].reverse().forEach((city) => {
-    searchHistoryContainer.append(buildHistoryListItem(city));
+  // Reopening a search refreshes its lifetime but keeps its row in place.
+  [...historyList].sort((a, b) => b.order - a.order).forEach(({ cityName }) => {
+    searchHistoryContainer.append(buildHistoryListItem(cityName));
   });
 };
 
+const cancelSuggestionRequest = (): void => {
+  window.clearTimeout(suggestionTimer);
+  suggestionController?.abort();
+};
+
+const clearActiveSuggestion = (): void => {
+  activeSuggestionIndex = -1;
+  searchInput.removeAttribute('aria-activedescendant');
+  suggestionsContainer.querySelectorAll('.location-suggestion').forEach((button) => {
+    button.classList.remove('is-active');
+    button.setAttribute('aria-selected', 'false');
+  });
+};
+
+// Also drops a list still on its way, so it can't open over the result of a quick search.
 const hideSuggestions = (): void => {
+  cancelSuggestionRequest();
   suggestionsContainer.hidden = true;
   searchInput.setAttribute('aria-expanded', 'false');
-  searchInput.removeAttribute('aria-activedescendant');
-  activeSuggestionIndex = -1;
+  clearActiveSuggestion();
 };
 
 const updateActiveSuggestion = (nextIndex: number): void => {
@@ -252,61 +316,88 @@ const renderLocationSuggestions = (locations: LocationSuggestion[]): void => {
 const queueLocationSuggestions = (): void => {
   const query = searchInput.value.trim();
 
-  window.clearTimeout(suggestionTimer);
-  suggestionController?.abort();
+  cancelSuggestionRequest();
+  // New text was typed, so Enter must search that and not the place highlighted before.
+  clearActiveSuggestion();
+  // Places from the earlier text that don't match the new text must not stay pickable.
+  if (!suggestionsContainer.hidden) {
+    const typed = query.toLowerCase();
+    renderLocationSuggestions(suggestions.filter(({ name }) => name.toLowerCase().startsWith(typed)));
+  }
 
   if (query.length < 2) {
+    suggestionPause = firstPause;
     suggestions = [];
     hideSuggestions();
     return;
   }
 
   suggestionTimer = window.setTimeout(async () => {
-    suggestionController = new AbortController();
+    suggestionPause = Math.min(suggestionPause * 2, longestPause);
+    const controller = new AbortController();
+    suggestionController = controller;
 
     try {
       const locations = await fetchLocationSuggestions(
         query,
-        suggestionController.signal
+        controller.signal
       );
 
-      if (searchInput.value.trim() === query) {
+      if (!controller.signal.aborted && searchInput.value.trim() === query) {
         renderLocationSuggestions(locations);
+        if (feedbackEl.textContent === suggestionsPaused) setFeedback();
       }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+    } catch {
+      if (controller.signal.aborted) return;
       hideSuggestions();
+      setFeedback(suggestionsPaused);
     }
-  }, 250);
+  }, suggestionPause);
 };
 
 const runWeatherSearch = async (
   cityName: string,
-  location?: LocationSuggestion
+  location?: Coordinates
 ): Promise<void> => {
+  const search = ++latestSearch;
   const cleanCity = cityName.trim();
 
   if (!cleanCity) {
+    setLoading(false);
     setFeedback('Enter a city name to search.', 'error');
     searchInput.focus();
     return;
   }
 
   hideSuggestions();
+  suggestionPause = firstPause;
+  removedWhileLoading.clear();
+  const submitted = searchInput.value;
   setLoading(true);
   setFeedback(`Loading weather for ${cleanCity}…`);
 
   try {
-    await fetchWeather(cleanCity, location);
-    await getAndRenderHistory();
+    const weatherData = await fetchWeather(cleanCity, location);
+    if (search !== latestSearch) return;
+    renderCurrentWeather(weatherData[0]);
+    renderForecast(weatherData.slice(1, 6));
+    const recent = readHistory();
+    const previous = recent.find(item => item.cityName === cleanCity);
+    const order = previous?.order ?? Math.max(-1, ...recent.map(item => item.order)) + 1;
+    const entry = { cityName: cleanCity, order, ...(location && { location: { lat: location.lat, lon: location.lon } }) };
+    if (!removedWhileLoading.has(cleanCity)) {
+      saveHistory([...recent.filter(item => item.cityName !== cleanCity), entry]);
+    }
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
-    searchInput.value = cleanCity;
+    // Leave the box alone if something else was typed while the weather loaded.
+    if (searchInput.value === submitted) searchInput.value = cleanCity;
   } catch (error) {
+    if (search !== latestSearch) return;
     const message =
       error instanceof Error ? error.message : 'Unable to load weather right now.';
     setFeedback(message, 'error');
   } finally {
-    setLoading(false);
+    if (search === latestSearch) setLoading(false);
   }
 };
 
@@ -343,37 +434,29 @@ const createForecastCard = () => {
   return { col, cardTitle, iconEl, temp, wind, humidityText };
 };
 
-const createHistoryButton = (city: HistoryCity): HTMLButtonElement => {
+const createHistoryButton = (city: string): HTMLButtonElement => {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'history-btn btn col-10';
-  button.dataset.cityName = city.name;
-  button.textContent = city.name;
+  button.dataset.cityName = city;
+  button.textContent = city;
   return button;
 };
 
-const createDeleteButton = (city: HistoryCity): HTMLButtonElement => {
+const createDeleteButton = (city: string): HTMLButtonElement => {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'fas fa-trash-alt delete-city btn col-2';
-  button.dataset.cityId = city.id;
-  button.setAttribute('aria-label', `Remove ${city.name} from search history`);
+  button.dataset.cityName = city;
+  button.setAttribute('aria-label', `Remove ${city} from search history`);
   return button;
 };
 
-const buildHistoryListItem = (city: HistoryCity): HTMLDivElement => {
+const buildHistoryListItem = (city: string): HTMLDivElement => {
   const historyDiv = document.createElement('div');
   historyDiv.className = 'display-flex gap-2 m-1';
   historyDiv.append(createHistoryButton(city), createDeleteButton(city));
   return historyDiv;
-};
-
-const getAndRenderHistory = async (): Promise<void> => {
-  try {
-    renderSearchHistory(await fetchSearchHistory());
-  } catch {
-    setFeedback('Search history is temporarily unavailable.', 'error');
-  }
 };
 
 const handleSearchFormSubmit = async (event: SubmitEvent): Promise<void> => {
@@ -392,10 +475,11 @@ const handleSearchHistoryClick = async (event: MouseEvent): Promise<void> => {
   if (!city) return;
 
   searchInput.value = city;
-  await runWeatherSearch(city);
+  const entry = sessionHistory.find(item => item.cityName === city);
+  await runWeatherSearch(city, entry?.location);
 };
 
-const handleDeleteHistoryClick = async (event: MouseEvent): Promise<void> => {
+const handleDeleteHistoryClick = (event: MouseEvent): void => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
 
@@ -403,18 +487,19 @@ const handleDeleteHistoryClick = async (event: MouseEvent): Promise<void> => {
   if (!deleteButton) return;
 
   event.stopPropagation();
-  const cityId = deleteButton.dataset.cityId;
-  if (!cityId) return;
-
-  try {
-    await deleteCityFromHistory(cityId);
-    await getAndRenderHistory();
+  const name = deleteButton.dataset.cityName;
+  if (!name) return;
+  removedWhileLoading.add(name);
+  const removeButtons = () => searchHistoryContainer.querySelectorAll<HTMLButtonElement>('.delete-city');
+  const focusIndex = event.detail === 0 ? Array.from(removeButtons()).indexOf(deleteButton) : -1;
+  if (saveHistory(readHistory().filter(entry => entry.cityName !== name))) {
     setFeedback('Search removed.', 'success');
-  } catch (error) {
-    setFeedback(
-      error instanceof Error ? error.message : 'Unable to update search history.',
-      'error'
-    );
+  } else {
+    setFeedback('Removed for now. This browser could not save the change, so it may come back when you reload.');
+  }
+  if (focusIndex >= 0) {
+    const remaining = removeButtons();
+    (remaining[Math.min(focusIndex, remaining.length - 1)] ?? searchInput).focus();
   }
 };
 
@@ -466,7 +551,7 @@ suggestionsContainer.addEventListener('click', (event) => {
 
 searchHistoryContainer.addEventListener('click', (event) => {
   void handleSearchHistoryClick(event);
-  void handleDeleteHistoryClick(event);
+  handleDeleteHistoryClick(event);
 });
 
 document.addEventListener('click', (event) => {
@@ -478,4 +563,4 @@ document.addEventListener('click', (event) => {
   }
 });
 
-void getAndRenderHistory();
+renderSearchHistory(readHistory());

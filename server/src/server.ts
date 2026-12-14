@@ -1,25 +1,40 @@
 import dotenv from 'dotenv';
-import express from 'express';
+import express, { type ErrorRequestHandler } from 'express';
+import { securityHeaders } from './securityHeaders.js';
 dotenv.config({ quiet: true });
 
-// Import the routes
+// Without the key every search would fail while the page still looked fine.
+if (!process.env.API_KEY?.trim()) {
+  console.error('API_KEY is not set. Add the OpenWeather key to the server settings and start again.');
+  process.exit(1);
+}
+
 import routes from './routes/index.js';
 
 const app = express();
 
 const PORT = process.env.PORT || 3001;
 
-// TODO: Serve static files of entire client dist folder
-
+if (app.get('env') === 'production') app.set('trust proxy', 1);
+app.use(securityHeaders);
 app.use(express.static('../client/dist'));
-
-// TODO: Implement middleware for parsing JSON and urlencoded form data
-
-app.use(express.urlencoded({ extended: true }));
-app.use(express.json());
-
-// TODO: Implement middleware to connect the routes
+app.use(express.urlencoded({ extended: true, limit: '4kb' }));
+app.use(express.json({ limit: '4kb' }));
 app.use(routes);
 
-// Start the server on the port
+const requestError: ErrorRequestHandler = (error, _req, res, _next) => {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  if (error.status === 404) {
+    res.status(404).json({ message: 'Page not found.' });
+  } else if (error.status >= 400 && error.status < 500) {
+    res.status(400).json({ message: 'Invalid request.' });
+  } else {
+    res.status(500).json({ message: 'The request could not be completed.' });
+  }
+};
+app.use(requestError);
+
 app.listen(PORT, () => console.log(`Listening on PORT: ${PORT}`));
