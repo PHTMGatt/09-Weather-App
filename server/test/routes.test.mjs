@@ -303,3 +303,22 @@ test('an incomplete list of places is an error and is not kept for the next visi
     }
   }
 });
+
+// Needs the built page: run `npm run build` in the project folder first.
+test('the home page loads with its own script and stylesheet', async () => {
+  const home = await request('/');
+  assert.equal(home.status, 200, 'client/dist is missing; build the client first');
+  assert.match(home.headers['content-type'], /^text\/html/);
+  assert.match(home.text, /id="search-form"/);
+  for (const [pattern, type] of [
+    [/<script[^>]* src="(\/assets\/[^"]+\.js)"/, /javascript/],
+    [/<link[^>]* href="(\/assets\/[^"]+\.css)"/, /^text\/css/],
+  ]) {
+    const path = home.text.match(pattern)?.[1];
+    assert.ok(path, String(pattern));
+    const file = await request(path);
+    assert.equal(file.status, 200, path);
+    assert.match(file.headers['content-type'], type);
+    assert.ok(file.text.length > 1000, path);
+  }
+});
