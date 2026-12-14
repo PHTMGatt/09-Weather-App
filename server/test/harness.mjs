@@ -11,7 +11,7 @@ mock.method(dotenv, 'config', () => ({}));
 let app;
 mock.method(express.application, 'listen', function () { app = this; });
 await import('../dist/server.js');
-const server = http.createServer(app);
+export const server = http.createServer(app);
 after(() => mock.restoreAll());
 
 // Promise.withResolvers, which Node 20 does not have.
@@ -54,7 +54,8 @@ export function provider(url) {
   const { pathname } = new URL(url);
   if (pathname.endsWith('/direct')) return Response.json([{ name: 'Howell', country: 'US', lat: 42, lon: -83 }]);
   if (pathname.endsWith('/forecast')) {
-    return Response.json({ city: current, list: [{ ...current, dt_txt: '2026-12-12 12:00:00' }] });
+    const list = [12, 13, 14, 15, 16].map((day) => ({ ...current, dt_txt: `2026-12-${day} 12:00:00` }));
+    return Response.json({ city: current, list });
   }
   return Response.json(current);
 }

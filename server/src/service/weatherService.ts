@@ -61,6 +61,15 @@ interface OpenWeatherCurrentResponse {
   };
 }
 
+const numbers = (...values: unknown[]): boolean => values.every(Number.isFinite);
+
+// An incomplete answer must fail the lookup. Returned as if it were fine, it would also be cached.
+const isLocation = (place?: Partial<GeocodeLocation>): boolean =>
+  Boolean(place?.name) && numbers(place?.lat, place?.lon);
+
+const hasConditions = (item?: OpenWeatherForecastItem | OpenWeatherCurrentResponse): boolean =>
+  Boolean(item?.weather?.[0]) && numbers(item?.main?.temp, item?.main?.humidity, item?.wind?.speed);
+
 class Weather {
   city: string;
   date: string;
@@ -152,10 +161,18 @@ class WeatherService {
     return `${this.baseURL}/data/2.5/weather?lat=${coordinates.lat}&lon=${coordinates.lon}&units=imperial&appid=${this.apiKey}`;
   }
 
-  private async fetchLocationData(query: string, visitor: string): Promise<GeocodeLocation> {
-    const data = await this.fetchJson<GeocodeLocation[]>(query, visitor);
+  private async fetchLocations(
+    query: string,
+    visitor: string,
+    purpose: 'forecast' | 'suggestion' = 'forecast'
+  ): Promise<GeocodeLocation[]> {
+    const data = await this.fetchJson<GeocodeLocation[]>(query, visitor, purpose);
+    if (!Array.isArray(data) || !data.every(isLocation)) throw new Error('Invalid location data.');
+    return data;
+  }
 
-    if (!Array.isArray(data)) throw new Error('Invalid location data.');
+  private async fetchLocationData(query: string, visitor: string): Promise<GeocodeLocation> {
+    const data = await this.fetchLocations(query, visitor);
     if (data.length === 0) throw new CityNotFoundError();
 
     return data[0];
@@ -174,16 +191,18 @@ class WeatherService {
       ),
     ]);
 
-    if (!currentData.name || !currentData.main || !currentData.weather?.length) {
+    if (!currentData.name || !numbers(currentData.dt, currentData.timezone) || !hasConditions(currentData)) {
       throw new Error('Weather provider returned incomplete current conditions.');
     }
 
-    if (!forecastData.list?.length || !forecastData.city?.name) {
+    // The forecast covers 120 hours in steps of three, so a whole one always has five middays.
+    const middays = forecastData.list?.filter((item) => item?.dt_txt?.includes('12:00:00')).slice(0, 5);
+    if (!forecastData.city?.name || middays?.length !== 5 || !middays.every(hasConditions)) {
       throw new Error('Weather provider returned incomplete forecast data.');
     }
 
     const currentWeather = this.parseCurrentWeather(currentData);
-    return this.buildForecastArray(currentWeather, forecastData.list, forecastData.city.timezone ?? currentData.timezone);
+    return this.buildForecastArray(currentWeather, middays, forecastData.city.timezone ?? currentData.timezone);
   }
 
   private formatDate(value: string, timezoneOffset: number): string {
@@ -221,22 +240,19 @@ class WeatherService {
   ): Weather[] {
     const forecastArray = [currentWeather];
 
-    weatherData
-      .filter((data) => data.dt_txt.includes('12:00:00'))
-      .slice(0, 5)
-      .forEach((data) => {
-        forecastArray.push(
-          new Weather(
-            currentWeather.city,
-            this.formatDate(data.dt_txt, timezoneOffset),
-            data.weather[0]?.icon || '01d',
-            data.weather[0]?.description || 'Weather conditions',
-            data.main.temp,
-            data.wind.speed,
-            data.main.humidity
-          )
-        );
-      });
+    weatherData.forEach((data) => {
+      forecastArray.push(
+        new Weather(
+          currentWeather.city,
+          this.formatDate(data.dt_txt, timezoneOffset),
+          data.weather[0]?.icon || '01d',
+          data.weather[0]?.description || 'Weather conditions',
+          data.main.temp,
+          data.wind.speed,
+          data.main.humidity
+        )
+      );
+    });
 
     return forecastArray;
   }
@@ -257,7 +273,7 @@ class WeatherService {
   }
 
   private async fetchSuggestions(query: string, visitor: string): Promise<LocationSuggestion[]> {
-    const locations = await this.fetchJson<GeocodeLocation[]>(this.buildGeocodeQuery(query, 5), visitor, 'suggestion');
+    const locations = await this.fetchLocations(this.buildGeocodeQuery(query, 5), visitor, 'suggestion');
 
     const seen = new Set<string>();
 

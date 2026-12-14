@@ -249,3 +249,57 @@ test('forecast cards show the calendar date in the city', async (t) => {
     assert.equal(JSON.parse(reply.text)[1].date, date);
   }
 });
+
+const set = (path, value) => (data) => {
+  const keys = path.split('.');
+  const last = keys.pop();
+  keys.reduce((part, key) => part[key], data)[last] = value;
+};
+const brokenAnswers = [
+  ['forecast', 'no midday forecasts', (data) => { for (const item of data.list) item.dt_txt = item.dt_txt.replace('12:', '15:'); }],
+  ['forecast', 'one forecast day', (data) => { data.list.length = 1; }],
+  ['forecast', 'four forecast days', (data) => { data.list.length = 4; }],
+  ...['list.2', 'list.4.main.temp', 'list.0.main.humidity', 'list.1.wind.speed', 'list.3.weather'].map((path) =>
+    ['forecast', 'null ' + path, set(path, null)]),
+  ...['main.temp', 'main.humidity', 'wind.speed', 'wind', 'weather.0', 'dt', 'timezone'].flatMap((path) => [
+    ['weather', 'missing ' + path, set(path, undefined)], ['weather', 'null ' + path, set(path, null)],
+  ]),
+  ['weather', 'a temperature in words', set('main.temp', '50')],
+];
+
+test('an incomplete weather answer is an error and is not kept for the next visitor', async (t) => {
+  let broken;
+  const answer = async (url) => {
+    const data = await provider(url).json();
+    if (broken && new URL(url).pathname.endsWith('/' + broken[0])) broken[2](data);
+    return Response.json(data);
+  };
+  t.mock.method(globalThis, 'fetch', answer);
+  for (const [i, kind] of brokenAnswers.entries()) {
+    broken = kind;
+    assert.equal((await weather({ lat: 10, lon: i })).status, 502, kind[1]);
+    broken = undefined;
+    const next = await weather({ lat: 10, lon: i });
+    assert.equal(next.status, 200, kind[1]);
+    assert.equal(JSON.parse(next.text).length, 6, kind[1]);
+  }
+  broken = ['weather', '', set('main.temp', 0)];
+  const zero = await weather({ lat: 10, lon: 100 });
+  assert.equal(JSON.parse(zero.text)[0].tempF, 0, 'a real 0 degrees is fine');
+});
+
+test('an incomplete list of places is an error and is not kept for the next visitor', async (t) => {
+  const place = { name: 'Howell', country: 'US', lat: 42, lon: -83 };
+  const answers = [{ cod: 401 }, null, [null], [{ ...place, name: undefined }], [{ ...place, lat: null }], [place, { ...place, lon: '-83' }]];
+  for (const [i, lookup] of [locations, (cityName) => weather({ cityName })].entries()) {
+    for (const [j, answer] of answers.entries()) {
+      const name = `Broken place ${i} ${j}`;
+      const stub = t.mock.method(globalThis, 'fetch', (url) =>
+        url.includes('/direct') ? Response.json(answer) : provider(url));
+      assert.equal((await lookup(name)).status, 502, name);
+      stub.mock.mockImplementation(provider);
+      assert.equal((await lookup(name)).status, 200, name);
+      stub.mock.restore();
+    }
+  }
+});
