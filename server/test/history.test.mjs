@@ -346,3 +346,62 @@ test('paused suggestions say so, and searching still works', async () => {
   await view.search('Detroit');
   assert.equal(view.feedback(), 'Weather updated for Detroit.');
 });
+
+function heldForecast() {
+  const waiting = [];
+  return {
+    forecast: ({ cityName }) => new Promise(resolve => waiting.push({ cityName, resolve })),
+    answer() {
+      const { cityName, resolve } = waiting.shift();
+      resolve(Response.json([{ city: cityName }]));
+    },
+  };
+}
+
+test('a search removed while it loads stays removed', async () => {
+  const storage = browserStorage(JSON.stringify(['Detroit']));
+  const held = heldForecast();
+  const view = page(storage, undefined, held.forecast);
+  await view.click(0, 0);
+  await view.click(0, 1);
+  held.answer();
+  await view.settle();
+  assert.deepEqual(view.names(), []);
+  assert.deepEqual(page(storage).names(), []);
+  assert.match(view.heading(), /Today in Detroit/, 'the weather asked for is still shown');
+
+  await view.search('Detroit');
+  held.answer();
+  await view.settle();
+  assert.deepEqual(view.names(), ['Detroit'], 'searching it again saves it again');
+});
+
+test('a reply does not overwrite what was typed while it loaded', async () => {
+  const held = heldForecast();
+  const view = page(browserStorage(), undefined, held.forecast);
+  await view.search('Detroit');
+  await view.type('Denver', { pause: false });
+  held.answer();
+  await view.settle();
+  assert.equal(view.input(), 'Denver');
+  assert.deepEqual(view.names(), ['Detroit']);
+});
+
+test('options that no longer match the typed text cannot be picked', async () => {
+  const city = { label: 'Detroit, US', name: 'Detroit', country: 'US', lat: 42, lon: -83 };
+  const changed = page(browserStorage(), async () => Response.json([city]));
+  await changed.type('Det', { pause: true });
+  await changed.type('Denver', { pause: false });
+  assert.equal(changed.listOpen(), false);
+  await changed.key('ArrowDown');
+  await changed.key('Enter');
+  assert.deepEqual(changed.searches, [{ cityName: 'Denver' }]);
+
+  const narrowed = page(browserStorage(), async () => Response.json([city]));
+  await narrowed.type('Det', { pause: true });
+  await narrowed.type('detr', { pause: false });
+  assert.ok(narrowed.listOpen(), 'an option that still matches stays');
+  await narrowed.key('ArrowDown');
+  await narrowed.key('Enter');
+  assert.deepEqual(narrowed.searches, [{ cityName: 'Detroit, US', lat: 42, lon: -83 }]);
+});

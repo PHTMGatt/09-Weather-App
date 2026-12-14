@@ -37,6 +37,8 @@ const windEl = document.getElementById('wind') as HTMLParagraphElement;
 const humidityEl = document.getElementById('humidity') as HTMLParagraphElement;
 
 let latestSearch = 0;
+// Names removed from recent searches since the latest search began, so its reply can't bring one back.
+const removedWhileLoading = new Set<string>();
 let suggestions: LocationSuggestion[] = [];
 let activeSuggestionIndex = -1;
 let suggestionTimer: number | undefined;
@@ -317,6 +319,11 @@ const queueLocationSuggestions = (): void => {
   cancelSuggestionRequest();
   // New text was typed, so Enter must search that and not the place highlighted before.
   clearActiveSuggestion();
+  // Places from the earlier text that don't match the new text must not stay pickable.
+  if (!suggestionsContainer.hidden) {
+    const typed = query.toLowerCase();
+    renderLocationSuggestions(suggestions.filter(({ name }) => name.toLowerCase().startsWith(typed)));
+  }
 
   if (query.length < 2) {
     suggestionPause = firstPause;
@@ -364,6 +371,8 @@ const runWeatherSearch = async (
 
   hideSuggestions();
   suggestionPause = firstPause;
+  removedWhileLoading.clear();
+  const submitted = searchInput.value;
   setLoading(true);
   setFeedback(`Loading weather for ${cleanCity}…`);
 
@@ -376,9 +385,12 @@ const runWeatherSearch = async (
     const previous = recent.find(item => item.cityName === cleanCity);
     const order = previous?.order ?? Math.max(-1, ...recent.map(item => item.order)) + 1;
     const entry = { cityName: cleanCity, order, ...(location && { location: { lat: location.lat, lon: location.lon } }) };
-    saveHistory([...recent.filter(item => item.cityName !== cleanCity), entry]);
+    if (!removedWhileLoading.has(cleanCity)) {
+      saveHistory([...recent.filter(item => item.cityName !== cleanCity), entry]);
+    }
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
-    searchInput.value = cleanCity;
+    // Leave the box alone if something else was typed while the weather loaded.
+    if (searchInput.value === submitted) searchInput.value = cleanCity;
   } catch (error) {
     if (search !== latestSearch) return;
     const message =
@@ -477,6 +489,7 @@ const handleDeleteHistoryClick = (event: MouseEvent): void => {
   event.stopPropagation();
   const name = deleteButton.dataset.cityName;
   if (!name) return;
+  removedWhileLoading.add(name);
   const removeButtons = () => searchHistoryContainer.querySelectorAll<HTMLButtonElement>('.delete-city');
   const focusIndex = event.detail === 0 ? Array.from(removeButtons()).indexOf(deleteButton) : -1;
   if (saveHistory(readHistory().filter(entry => entry.cityName !== name))) {
