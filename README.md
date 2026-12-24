@@ -38,7 +38,7 @@ npm start                    # serves the built app on http://localhost:3001
 
 For development with auto-reload, run `npm run start:dev` (Vite dev server for the client, API on port 3001).
 
-To run the tests, build first, because they check the built page: `npm run build`, then `npm test --prefix server`.
+To run the tests, build first, because they check the built page: `npm run build`, then `npm test --prefix server`. The page test opens Chrome without a window and is skipped if Chrome is not installed.
 
 ### Environment variables
 

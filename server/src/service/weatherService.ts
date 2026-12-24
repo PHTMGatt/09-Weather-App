@@ -195,18 +195,31 @@ class WeatherService {
       throw new Error('Weather provider returned incomplete current conditions.');
     }
 
-    // The forecast covers 120 hours in steps of three, so a whole one always has five middays.
-    const middays = forecastData.list?.filter((item) => item?.dt_txt?.includes('12:00:00')).slice(0, 5);
+    // The forecast covers 120 hours in steps of three, so a whole one always has five middays in the city's own time.
+    const timezoneOffset = forecastData.city?.timezone ?? currentData.timezone;
+    const middays = forecastData.list?.filter((item) => this.isLocalMidday(item?.dt_txt, timezoneOffset)).slice(0, 5);
     if (!forecastData.city?.name || middays?.length !== 5 || !middays.every(hasConditions)) {
       throw new Error('Weather provider returned incomplete forecast data.');
     }
 
     const currentWeather = this.parseCurrentWeather(currentData);
-    return this.buildForecastArray(currentWeather, middays, forecastData.city.timezone ?? currentData.timezone);
+    return this.buildForecastArray(currentWeather, middays, timezoneOffset);
+  }
+
+  // The provider's dt_txt is UTC, without saying so.
+  private toTimestamp(value: string): number {
+    return Date.parse(value.replace(' ', 'T') + 'Z') / 1000;
+  }
+
+  // Steps are three hours apart, so exactly one a day falls within 90 minutes of local noon.
+  private isLocalMidday(value: string | undefined, timezoneOffset: number): boolean {
+    if (!value) return false;
+    const secondsIntoDay = (((this.toTimestamp(value) + timezoneOffset) % 86400) + 86400) % 86400;
+    return secondsIntoDay >= 10.5 * 3600 && secondsIntoDay < 13.5 * 3600;
   }
 
   private formatDate(value: string, timezoneOffset: number): string {
-    const timestamp = Date.parse(value.replace(' ', 'T') + 'Z') / 1000;
+    const timestamp = this.toTimestamp(value);
     return Number.isNaN(timestamp) ? value : this.formatLocalDate(timestamp, timezoneOffset);
   }
 

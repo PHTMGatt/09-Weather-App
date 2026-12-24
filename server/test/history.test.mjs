@@ -38,6 +38,7 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
   function createElement() {
     const node = new Element();
     node.focus = () => { focused = node; };
+    node.blur = () => { if (focused === node) focused = undefined; };
     return node;
   }
   function element(id) {
@@ -56,6 +57,7 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
     get localStorage() { return storage(); },
     setTimeout(work, ms) { timers.set(++timerId, { work, due: now + ms }); return timerId; },
     clearTimeout(id) { timers.delete(id); },
+    matchMedia: () => ({ matches: false }),
   };
   const context = {
     exports: {}, require(id) { assert.ok(id.endsWith('.css')); }, window, document,

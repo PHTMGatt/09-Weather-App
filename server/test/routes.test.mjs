@@ -239,8 +239,12 @@ test('forecast cards show the calendar date in the city', async (t) => {
     const { pathname, searchParams } = new URL(url);
     const timezone = Number(searchParams.get('lon')) > 0 ? 14 * 3600 : -5 * 3600;
     const data = await provider(url).json();
-    if (pathname.endsWith('/forecast')) data.city.timezone = timezone;
-    else data.timezone = timezone;
+    if (pathname.endsWith('/forecast')) {
+      data.city.timezone = timezone;
+      data.list = Array.from({ length: 40 }, (_, i) => ({
+        ...data.list[0], dt_txt: new Date(Date.UTC(2026, 11, 12, i * 3)).toISOString().replace('T', ' ').slice(0, 19),
+      }));
+    } else data.timezone = timezone;
     return Response.json(data);
   });
   for (const [lon, date] of [[157, 'Sun, Dec 13'], [-75, 'Sat, Dec 12']]) {

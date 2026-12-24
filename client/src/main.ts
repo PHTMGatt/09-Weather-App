@@ -355,6 +355,14 @@ const queueLocationSuggestions = (): void => {
   }, suggestionPause);
 };
 
+// On stacked layouts the results sit below the search panel, out of view.
+const revealResults = (): void => {
+  if (!window.matchMedia('(max-width: 991.98px)').matches) return;
+
+  searchInput.blur();
+  todayContainer.scrollIntoView({ block: 'start' });
+};
+
 const runWeatherSearch = async (
   cityName: string,
   location?: Coordinates
@@ -390,7 +398,10 @@ const runWeatherSearch = async (
     }
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
     // Leave the box alone if something else was typed while the weather loaded.
-    if (searchInput.value === submitted) searchInput.value = cleanCity;
+    if (searchInput.value === submitted) {
+      searchInput.value = cleanCity;
+      revealResults();
+    }
   } catch (error) {
     if (search !== latestSearch) return;
     const message =
