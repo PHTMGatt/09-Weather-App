@@ -1,5 +1,5 @@
 // Opens the built page in a headless browser and searches for a city at every layout size. Build the client first.
-// Skipped when there is no Chrome. CHROME_PATH picks another one.
+// Without Chrome they are skipped, but in CI they fail. CHROME_PATH picks another one.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -22,6 +22,7 @@ after(() => { server.close(); server.closeAllConnections(); });
 
 // No window, own profile, no network beyond this computer. The browser closes when the test ends, however it ends.
 async function openBrowser(t) {
+  assert.ok(chrome, 'no Chrome found');
   const profile = mkdtempSync(path.join(tmpdir(), 'weather-page-'));
   const child = spawn(chrome, [
     '--headless=new', '--remote-debugging-port=0', '--no-first-run', '--disable-gpu', `--user-data-dir=${profile}`,
@@ -106,7 +107,7 @@ for (const [width, height, rows, stacked] of [
   [1024, 768, [3, 2], false],
   [1440, 900, [5], false],
 ]) {
-  test(`a search shows the five days in tidy rows at ${width}×${height}`, { skip: !chrome && 'no Chrome found', timeout: 60000 }, async (t) => {
+  test(`a search shows the five days in tidy rows at ${width}×${height}`, { skip: !chrome && !process.env.CI && 'no Chrome found', timeout: 60000 }, async (t) => {
     const send = await openBrowser(t);
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });

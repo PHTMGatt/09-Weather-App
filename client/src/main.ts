@@ -193,7 +193,7 @@ const renderForecast = (forecast: WeatherRecord[]): void => {
   const headingCol = document.createElement('div');
   const forecastHeading = document.createElement('h4');
   headingCol.className = 'col-12';
-  forecastHeading.textContent = 'Next 5 Days';
+  forecastHeading.textContent = '5-Day Forecast';
   headingCol.append(forecastHeading);
   forecastContainer.append(headingCol);
 
