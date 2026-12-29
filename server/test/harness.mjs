@@ -47,7 +47,7 @@ export const weather = (body, options) => request('/api/weather/', { method: 'PO
 export const locations = (q, options) => request('/api/weather/locations?q=' + encodeURIComponent(q), options);
 
 const current = {
-  name: 'Howell', dt: 0, timezone: 0, main: { temp: 50, humidity: 62 },
+  name: 'Howell', dt: Date.UTC(2026, 11, 11, 12) / 1000, timezone: 0, main: { temp: 50, humidity: 62 },
   wind: { speed: 3 }, weather: [{ icon: '01d', description: 'Clear' }],
 };
 export function provider(url) {

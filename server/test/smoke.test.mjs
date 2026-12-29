@@ -56,6 +56,7 @@ test('the smoke check fails on an incomplete answer and on a cut transfer', asyn
   const home = { path: '/', type: 'text/html' };
   for (const [name, code, spoiled] of [
     ['six days', 0, { ...search, body: days(6) }],
+    ['five days, as just after midnight', 0, { ...search, body: days(5) }],
     ['two days', 1, { ...search, body: days(2) }],
     ['no temperatures', 1, { ...search, body: days(6).replaceAll('-4.5', 'null') }],
     ['a cut search answer', 1, { ...search, body: days(6), cut: true }],

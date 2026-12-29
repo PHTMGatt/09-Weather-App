@@ -240,11 +240,10 @@ test('forecast cards show the calendar date in the city', async (t) => {
     const timezone = Number(searchParams.get('lon')) > 0 ? 14 * 3600 : -5 * 3600;
     const data = await provider(url).json();
     if (pathname.endsWith('/forecast')) {
-      data.city.timezone = timezone;
       data.list = Array.from({ length: 40 }, (_, i) => ({
         ...data.list[0], dt_txt: new Date(Date.UTC(2026, 11, 12, i * 3)).toISOString().replace('T', ' ').slice(0, 19),
       }));
-    } else data.timezone = timezone;
+    } else Object.assign(data, { timezone, dt: Date.UTC(2026, 11, 12) / 1000 });
     return Response.json(data);
   });
   for (const [lon, date] of [[157, 'Sun, Dec 13'], [-75, 'Sat, Dec 12']]) {
@@ -262,7 +261,7 @@ const set = (path, value) => (data) => {
 const brokenAnswers = [
   ['forecast', 'no midday forecasts', (data) => { for (const item of data.list) item.dt_txt = item.dt_txt.replace('12:', '15:'); }],
   ['forecast', 'one forecast day', (data) => { data.list.length = 1; }],
-  ['forecast', 'four forecast days', (data) => { data.list.length = 4; }],
+  ['forecast', 'three forecast days', (data) => { data.list.length = 3; }],
   ...['list.2', 'list.4.main.temp', 'list.0.main.humidity', 'list.1.wind.speed', 'list.3.weather'].map((path) =>
     ['forecast', 'null ' + path, set(path, null)]),
   ...['main.temp', 'main.humidity', 'wind.speed', 'wind', 'weather.0', 'dt', 'timezone'].flatMap((path) => [

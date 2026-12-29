@@ -38,10 +38,6 @@ interface OpenWeatherForecastItem {
 }
 
 interface OpenWeatherForecastResponse {
-  city: {
-    name: string;
-    timezone?: number;
-  };
   list: OpenWeatherForecastItem[];
 }
 
@@ -83,22 +79,31 @@ interface Weather {
   humidity: number;
 }
 
-/** What it is like there now. */
+/** What it is like there now. High, low and rain are for the rest of today, and left out when little is left of it. */
 interface CurrentWeather extends Weather {
   /** The place that was searched, such as "Tokyo, JP". The provider's own `city` can be a district of it. */
   place?: string;
   time: string;
   feelsLikeF?: number;
-}
-
-/** One day: the sky, wind and humidity at midday. The rest is left out when the forecast ends before that day's afternoon. */
-interface ForecastDay extends Weather {
   highF?: number;
   lowF?: number;
   rainChance?: number;
 }
 
+/**
+ * A day after today. The sky, temperature, wind and humidity are for midday, with the day's high, low and chance of rain.
+ * When the forecast ends before that day's afternoon, they are its last reading, taken at `until`, and the rest is left out.
+ */
+interface ForecastDay extends Weather {
+  highF?: number;
+  lowF?: number;
+  rainChance?: number;
+  until?: string;
+}
+
 type CityWeather = [CurrentWeather, ...ForecastDay[]];
+
+const DAY = 86400;
 
 class WeatherService {
   private readonly baseURL = 'https://api.openweathermap.org';
@@ -204,36 +209,32 @@ class WeatherService {
       throw new Error('Weather provider returned incomplete current conditions.');
     }
 
-    // The forecast covers 120 hours in steps of three, so a whole one always has five middays in the city's own time.
-    const timezoneOffset = forecastData.city?.timezone ?? currentData.timezone;
-    const middays = forecastData.list?.filter((item) => this.isLocalMidday(item?.dt_txt, timezoneOffset)).slice(0, 5);
-    if (!forecastData.city?.name || middays?.length !== 5 || !middays.every(hasConditions)) {
+    const timezoneOffset = currentData.timezone;
+    const localDay = (timestamp: number) => Math.floor((timestamp + timezoneOffset) / DAY);
+    const steps = forecastData.list;
+    if (!Array.isArray(steps) || !steps.every((step) => hasConditions(step) && isNumber(this.toTimestamp(step.dt_txt)))) {
       throw new Error('Weather provider returned incomplete forecast data.');
     }
 
-    const now = this.parseCurrentWeather(currentData);
-    return [now, ...middays.map((midday) => this.parseDay(now, midday, forecastData.list, timezoneOffset))];
+    // One rule for every city, in its own time: what is left of today belongs to today, then come the next five days.
+    const today = localDay(currentData.dt);
+    const stepsOf = (day: number) => steps.filter((step) => localDay(this.toTimestamp(step.dt_txt)) === day);
+    // The forecast ends 120 hours from now, so the fifth day is often cut short. A lone reading around midnight is not a day.
+    const days = [1, 2, 3, 4, 5].map((ahead) => stepsOf(today + ahead))
+      .filter((day) => day.some((step) => this.localHour(step, timezoneOffset) >= 3));
+    if (days.length < 4) throw new Error('Weather provider returned too few days.');
+
+    const now = this.parseCurrentWeather(currentData, stepsOf(today));
+    return [now, ...days.map((day) => this.parseDay(now.city, day, timezoneOffset))];
   }
 
   // The provider's dt_txt is UTC, without saying so.
-  private toTimestamp(value: string): number {
-    return Date.parse(value.replace(' ', 'T') + 'Z') / 1000;
+  private toTimestamp(value?: string): number {
+    return Date.parse(`${value?.replace(' ', 'T')}Z`) / 1000;
   }
 
-  private localHour(value: string, timezoneOffset: number): number {
-    return ((((this.toTimestamp(value) + timezoneOffset) % 86400) + 86400) % 86400) / 3600;
-  }
-
-  // Steps are three hours apart, so exactly one a day falls within 90 minutes of local noon.
-  private isLocalMidday(value: string | undefined, timezoneOffset: number): boolean {
-    if (!value) return false;
-    const hour = this.localHour(value, timezoneOffset);
-    return hour >= 10.5 && hour < 13.5;
-  }
-
-  private formatDate(value: string, timezoneOffset: number): string {
-    const timestamp = this.toTimestamp(value);
-    return Number.isNaN(timestamp) ? value : this.formatLocalDate(timestamp, timezoneOffset);
+  private localHour(step: OpenWeatherForecastItem, timezoneOffset: number): number {
+    return ((((this.toTimestamp(step.dt_txt) + timezoneOffset) % DAY) + DAY) % DAY) / 3600;
   }
 
   private formatLocalDate(timestamp: number, timezoneOffset: number): string {
@@ -252,7 +253,17 @@ class WeatherService {
       .toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
   }
 
-  private parseCurrentWeather(response: OpenWeatherCurrentResponse): CurrentWeather {
+  private range(steps: OpenWeatherForecastItem[], ...more: number[]) {
+    const temps = [...steps.map((step) => step.main.temp), ...more];
+    const chances = steps.map((step) => step.pop).filter(isNumber);
+    return {
+      highF: Math.max(...temps),
+      lowF: Math.min(...temps),
+      ...(chances.length > 0 && { rainChance: Math.round(Math.max(...chances) * 100) }),
+    };
+  }
+
+  private parseCurrentWeather(response: OpenWeatherCurrentResponse, restOfToday: OpenWeatherForecastItem[]): CurrentWeather {
     const { temp, feels_like: feelsLikeF, humidity } = response.main;
     return {
       city: response.name,
@@ -264,33 +275,32 @@ class WeatherService {
       ...(isNumber(feelsLikeF) && { feelsLikeF }),
       windSpeed: response.wind.speed,
       humidity,
+      ...(restOfToday.length > 0 && this.range(restOfToday, temp)),
     };
   }
 
-  private parseDay(
-    now: CurrentWeather,
-    midday: OpenWeatherForecastItem,
-    list: OpenWeatherForecastItem[],
-    timezoneOffset: number
-  ): ForecastDay {
-    const date = this.formatDate(midday.dt_txt, timezoneOffset);
-    const steps = list.filter((item) => item?.dt_txt && this.formatDate(item.dt_txt, timezoneOffset) === date);
+  private parseDay(city: string, steps: OpenWeatherForecastItem[], timezoneOffset: number): ForecastDay {
     // Without the afternoon the warmest hours are missing, and a day's high would be a guess.
-    const wholeDay = steps.some((item) => this.localHour(item.dt_txt, timezoneOffset) >= 13.5);
-    const temps = steps.map((item) => item.main?.temp).filter(isNumber);
-    if (now.date === date) temps.push(now.tempF);
-    const chances = steps.map((item) => item.pop).filter(isNumber);
+    const whole = steps.some((step) => this.localHour(step, timezoneOffset) >= 13.5);
+    // Steps are three hours apart, so exactly one a day falls within 90 minutes of local noon.
+    const shown = whole
+      ? steps.find((step) => {
+        const hour = this.localHour(step, timezoneOffset);
+        return hour >= 10.5 && hour < 13.5;
+      })
+      : steps.at(-1);
+    if (!shown) throw new Error('Weather provider returned a day without its midday.');
 
+    const timestamp = this.toTimestamp(shown.dt_txt);
     return {
-      city: now.city,
-      date,
-      icon: midday.weather[0]?.icon || '01d',
-      iconDescription: midday.weather[0]?.description || 'Weather conditions',
-      tempF: midday.main.temp,
-      windSpeed: midday.wind.speed,
-      humidity: midday.main.humidity,
-      ...(wholeDay && { highF: Math.max(...temps), lowF: Math.min(...temps) }),
-      ...(wholeDay && chances.length > 0 && { rainChance: Math.round(Math.max(...chances) * 100) }),
+      city,
+      date: this.formatLocalDate(timestamp, timezoneOffset),
+      icon: shown.weather[0]?.icon || '01d',
+      iconDescription: shown.weather[0]?.description || 'Weather conditions',
+      tempF: shown.main.temp,
+      windSpeed: shown.wind.speed,
+      humidity: shown.main.humidity,
+      ...(whole ? this.range(steps) : { until: this.formatLocalTime(timestamp, timezoneOffset).replace(':00', '') }),
     };
   }
 
