@@ -140,6 +140,7 @@ test('security headers cover HTML, API and parser errors', async () => {
   for (const res of [await request('/'), await locations('Header city'), await weather(undefined, { raw: '{' })]) {
     assert.equal(res.headers['x-content-type-options'], 'nosniff');
     assert.equal(res.headers['x-frame-options'], 'DENY');
+    assert.equal(res.headers['x-powered-by'], undefined);
     assert.equal(res.headers['referrer-policy'], 'no-referrer');
     assert.match(res.headers['strict-transport-security'], /^max-age=[1-9]\d*/);
     const policy = Object.fromEntries(res.headers['content-security-policy'].split(';').filter(p => p.trim()).map(p => {
@@ -148,9 +149,9 @@ test('security headers cover HTML, API and parser errors', async () => {
     }));
     for (const [directive, allowed] of Object.entries({
       'default-src': ["'self'"], 'frame-ancestors': ["'none'"], 'object-src': ["'none'"],
-      'style-src': ["'self'", 'https://fonts.googleapis.com', 'https://use.fontawesome.com'],
-      'font-src': ["'self'", 'https://fonts.gstatic.com', 'https://use.fontawesome.com'],
-      'img-src': ["'self'", 'https://openweathermap.org'],
+      'style-src': ["'self'", 'https://fonts.googleapis.com'],
+      'font-src': ["'self'", 'https://fonts.gstatic.com'],
+      'img-src': ["'self'"],
     })) assert.deepEqual(policy[directive], allowed.sort());
     for (const directive of ['script-src', 'connect-src']) {
       assert.deepEqual(policy[directive] ?? policy['default-src'], ["'self'"]);
@@ -321,7 +322,31 @@ test('the home page loads with its own script and stylesheet', async () => {
     assert.ok(path, String(pattern));
     const file = await request(path);
     assert.equal(file.status, 200, path);
+    assert.match(file.headers['cache-control'], /max-age=31536000, immutable/, 'kept between visits');
     assert.match(file.headers['content-type'], type);
     assert.ok(file.text.length > 1000, path);
   }
+});
+
+test('every sky the provider can send has a picture', async () => {
+  const icons = new Set((await fs.readFile(new URL('../../client/src/main.ts', import.meta.url), 'utf8'))
+    .match(/'\d\d[dn]?': '([a-z-]+)'/g).map((pair) => pair.split("'")[3]));
+  assert.equal(icons.size, 11);
+  for (const name of icons) {
+    const icon = await request(`/icons/${name}.svg`);
+    assert.equal(icon.status, 200, name);
+    assert.match(icon.headers['content-type'], /svg/, name);
+  }
+});
+
+test('the built page has no key and asks nobody but this site and the font service', async () => {
+  const folder = new URL('../../client/dist/', import.meta.url);
+  const files = (await fs.readdir(folder, { recursive: true })).filter((name) => /\.(js|css|html)$/.test(name));
+  assert.ok(files.length >= 3);
+  const text = (await Promise.all(files.map((name) => fs.readFile(new URL(name.replaceAll('\\', '/'), folder), 'utf8')))).join('\n');
+  assert.doesNotMatch(text, /appid|api[_-]?key|\b[0-9a-f]{32}\b/i);
+  const hosts = new Set([...text.matchAll(/https?:\/\/([\w.-]+)/g)].map(([, host]) => host));
+  hosts.delete('openweathermap.org'); // the credit link in the footer
+  hosts.delete('www.w3.org');
+  assert.deepEqual([...hosts].sort(), ['fonts.googleapis.com', 'fonts.gstatic.com']);
 });
