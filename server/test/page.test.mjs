@@ -101,7 +101,7 @@ async function searchAndMeasure() {
 }
 
 for (const [width, height, rows, stacked] of [
-  [390, 844, [2, 2, 1], true],
+  [390, 844, [1, 1, 1, 1, 1], true],
   [844, 390, [5], true],
   [700, 900, [3, 2], true],
   [1024, 768, [3, 2], false],
@@ -118,7 +118,7 @@ for (const [width, height, rows, stacked] of [
     const tops = seen.cards.map(({ top }) => top);
     assert.deepEqual([...new Set(tops)].map((top) => tops.filter((other) => other === top).length), rows, 'cards per row');
     assert.ok(new Set(seen.cards.slice(0, rows[0]).map((card) => card.width)).size === 1, 'the cards in a row are equally wide');
-    if (rows.at(-1) === 1) assert.equal(seen.cards.at(-1).width, seen.forecast.width, 'the last day fills its row');
+    if (rows.at(-1) === 1) assert.equal(seen.cards.at(-1).width, seen.forecast.width, 'a day alone fills its row');
     assert.ok(seen.sideways <= 0, 'nothing sticks out sideways');
 
     if (stacked) {
