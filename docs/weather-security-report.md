@@ -1,5 +1,17 @@
 # Weather dashboard security fixes
 
+## Fourth review, 2026-12-29
+
+| Looked at | Result |
+| --- | --- |
+| Keys | None in the code, the built page or the git history (searched for 32-digit keys). A test now checks the built page on every run. |
+| Outside requests | Down from four sites to one. The weather pictures and the trash can are the app's own files, so `openweathermap.org` and `use.fontawesome.com` are gone from the page and from the [content policy](../server/src/securityHeaders.ts). Only the Google fonts are left. |
+| Packages | Unused ones removed: Bootstrap, Font Awesome, dayjs, uuid, and the three folders that listed themselves as packages. axios and semver, used only while developing, moved to versions without known holes. `npm audit`: 0 in all three folders. |
+| Headers | The server no longer says that it runs Express. |
+| Smoke check | It now accepts today and four or five more days, because the free forecast has only four just after midnight. |
+
+Opening the page again now costs up to two weather calls for the last city, inside the same limits as a search. A first visit costs none.
+
 ## Third review, 2026-12-13
 
 Two reviewers found that the limits below got in the way of ordinary visitors, and that some checks could pass when they should not. Each fix has a test in `server/test`, and the full suite passes 55 of 55.

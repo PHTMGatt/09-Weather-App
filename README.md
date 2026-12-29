@@ -4,16 +4,18 @@ Search any city and get today's conditions plus a 5-day forecast, with live city
 
 [![CI](https://github.com/PHTMGatt/09-Weather-App/actions/workflows/ci.yml/badge.svg)](https://github.com/PHTMGatt/09-Weather-App/actions/workflows/ci.yml) [![Live demo](https://img.shields.io/badge/live%20demo-online-2ea44f)](https://zero9-servers-and-apis.onrender.com)
 
-![Weather Dashboard showing a Grand Rapids forecast](docs/screenshot.png)
+![Weather Dashboard showing today and five days in Howell, Michigan, with sample weather](docs/screenshot.png)
 
 **Live demo:** https://zero9-servers-and-apis.onrender.com
 *(Hosted on Render's free tier. If it has been idle, the first load can take up to a minute while the service wakes up.)*
 
 ## Features
 
-- Search by city name, with live autocomplete suggestions and keyboard navigation.
-- Current conditions plus a 5-day forecast: temperature, humidity, wind speed and weather icon.
-- Search history you can click to re-run a search, and delete entries from.
+- Search by city name, with live autocomplete suggestions and keyboard navigation. "Howell MI" works without the comma.
+- Today: the temperature first, then the sky in words, how it feels, wind, humidity and the local time there. High, low and chance of rain are for the rest of the day.
+- The next five days, starting tomorrow in the city's own time zone: the sky at midday, high, low and chance of rain or snow. The free forecast ends 120 hours from now, so the fifth day is often cut short. That card then shows the last reading and its time instead of guessing a high. Just after midnight there are four days, and the page says so.
+- The page opens with the last city you looked at. Recent searches can be opened again, and removed after pressing Edit.
+- Clear messages while a search loads, when a city is not found and when there is no connection.
 - The OpenWeather API key stays on the server and is never sent to the browser.
 
 ## Tech stack
@@ -74,7 +76,7 @@ Each browser saves up to 50 searches locally. If browser storage is unavailable,
 
 ## Credits
 
-Built by [PHTMGatt](https://github.com/PHTMGatt). Weather data from OpenWeather.
+Built by [PHTMGatt](https://github.com/PHTMGatt). Weather data from OpenWeather. The weather icons are drawn for this app and are under the same license as the code.
 
 ## License
 
