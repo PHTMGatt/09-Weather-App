@@ -313,7 +313,7 @@ aside {
   margin-top: 0.7rem;
   padding: 0.88rem 1rem;
   color: #fff;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  background: linear-gradient(135deg, #0b68c9, #0a57a8);
   box-shadow: 0 12px 28px rgba(24, 124, 225, 0.25);
 }
 

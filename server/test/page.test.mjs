@@ -136,3 +136,23 @@ for (const [width, height, rows, stacked] of [
     assert.match(icon.headers['content-type'], /svg/, 'the tab icon is a picture');
   });
 }
+
+// Runs in the page: how well the white word stands out from each end of the button's color. 4.5 is the usual minimum.
+function buttonContrast() {
+  const { color, backgroundImage } = getComputedStyle(document.querySelector('#search-button'));
+  const light = (rgb) => rgb.match(/[\d.]+/g).slice(0, 3)
+    .map((part) => part / 255)
+    .map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, part, i) => sum + part * [0.2126, 0.7152, 0.0722][i], 0);
+  return backgroundImage.match(/rgb\([^)]+\)/g).map((end) => (light(color) + 0.05) / (light(end) + 0.05));
+}
+
+test('the word on the Search button is easy to read', { skip: !chrome && !process.env.CI && 'no Chrome found', timeout: 60000 }, async (t) => {
+  const send = await openBrowser(t);
+  await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+  const expression = `new Promise((done) => { const look = () => (document.readyState === 'complete' ? done((${buttonContrast})()) : setTimeout(look, 50)); look(); })`;
+  const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description);
+  assert.equal(result.value.length, 2);
+  for (const contrast of result.value) assert.ok(contrast >= 4.5, `contrast ${contrast.toFixed(1)}`);
+});
