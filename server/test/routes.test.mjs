@@ -207,8 +207,8 @@ test('a full address list keeps its limits, then forgets the oldest address firs
 test('a valid city search with no match tells the visitor to choose another city', async (t) => {
   t.mock.method(globalThis, 'fetch', () => Response.json([]));
   const result = await weather({ cityName: 'Unlisted city' });
-  assert.equal(result.status, 502);
-  assert.deepEqual(JSON.parse(result.text), { message: 'City not found.' });
+  assert.equal(result.status, 404);
+  assert.match(JSON.parse(result.text).message, /No city found.*like Howell, MI/);
 });
 
 test('pending lookups are bounded and capacity returns when they finish', async (t) => {
