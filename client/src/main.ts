@@ -170,6 +170,9 @@ const parseHistoryEntry = (value: unknown, index: number): HistoryEntry[] => {
   return [{ ...item, location: { lat, lon } }];
 };
 
+// "howell" and "Howell" are one search, kept as it was first written.
+const sameCity = (name: string) => ({ cityName }: HistoryEntry): boolean => cityName.toLowerCase() === name.toLowerCase();
+
 let sessionHistory: HistoryEntry[] = [];
 let storageAvailable = true;
 
@@ -473,11 +476,11 @@ const runWeatherSearch = async (
       return;
     }
     const recent = readHistory();
-    const previous = recent.find(item => item.cityName === cleanCity);
+    const previous = recent.find(sameCity(cleanCity));
     const order = previous?.order ?? Math.max(-1, ...recent.map(item => item.order)) + 1;
-    const entry = { cityName: cleanCity, order, ...(location && { location: { lat: location.lat, lon: location.lon } }) };
-    if (!removedWhileLoading.has(cleanCity)) {
-      saveHistory([...recent.filter(item => item.cityName !== cleanCity), entry]);
+    const entry = { cityName: previous?.cityName ?? cleanCity, order, ...(location && { location: { lat: location.lat, lon: location.lon } }) };
+    if (!removedWhileLoading.has(cleanCity.toLowerCase())) {
+      saveHistory([...recent.filter(item => !sameCity(cleanCity)(item)), entry]);
     }
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
     // Leave the box alone if something else was typed while the weather loaded.
@@ -571,7 +574,8 @@ const handleSearchFormSubmit = async (event: SubmitEvent): Promise<void> => {
   event.preventDefault();
   // A place picked before is named in full in the box, so go to that same spot again.
   const city = searchInput.value.trim();
-  await runWeatherSearch(city, readHistory().find(item => item.cityName === city)?.location);
+  const saved = readHistory().find(sameCity(city));
+  await runWeatherSearch(saved?.cityName ?? city, saved?.location);
 };
 
 const handleSearchHistoryClick = async (event: MouseEvent): Promise<void> => {
@@ -599,7 +603,7 @@ const handleDeleteHistoryClick = (event: MouseEvent): void => {
   event.stopPropagation();
   const name = deleteButton.dataset.cityName;
   if (!name) return;
-  removedWhileLoading.add(name);
+  removedWhileLoading.add(name.toLowerCase());
   const removeButtons = () => searchHistoryContainer.querySelectorAll<HTMLButtonElement>('.delete-city');
   const focusIndex = event.detail === 0 ? Array.from(removeButtons()).indexOf(deleteButton) : -1;
   if (saveHistory(readHistory().filter(entry => entry.cityName !== name))) {

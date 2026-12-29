@@ -542,9 +542,36 @@ test('five recent searches show at once, the rest on request', async () => {
   assert.deepEqual([shown(), more.hidden], [5, true]);
 });
 
+test('a city is saved once, whatever the capitals', async () => {
+  const storage = browserStorage();
+  const view = page(storage);
+  for (const name of ['Howell', 'Detroit', 'howell', 'HOWELL ']) await view.search(name);
+  assert.deepEqual(view.names(), ['Detroit', 'Howell'], 'one entry, as first written, in its place');
+  assert.deepEqual(page(storage).names(), ['Detroit', 'Howell'], 'also after a reload');
+
+  const example = page(browserStorage(JSON.stringify(['tokyo'])));
+  const button = Object.assign(new Element(), { className: 'example-city', textContent: 'Tokyo' });
+  example.element('examples').handlers.click({ target: button });
+  await example.settle();
+  assert.deepEqual(example.names(), ['tokyo']);
+
+  const both = page(browserStorage(JSON.stringify(['howell', 'Detroit', 'Howell'])));
+  await both.search('howell');
+  assert.equal(both.names().length, 2, 'two entries from before become one');
+
+  const held = heldForecast();
+  const removed = page(browserStorage(JSON.stringify(['tokyo'])), undefined, held.forecast);
+  removed.element('examples').handlers.click({ target: button });
+  await removed.click(0, 1);
+  held.answer();
+  await removed.settle();
+  assert.deepEqual(removed.names(), [], 'removed while it loads stays removed');
+});
+
 test('searching the full name of a saved place goes to that same spot', async () => {
   const saved = JSON.stringify([{ cityName: 'Paris, Texas, US', order: 0, location: { lat: 33.66, lon: -95.55 } }]);
   const view = page(browserStorage(saved));
   await view.search('Paris, Texas, US ');
-  assert.deepEqual(view.searches, [{ cityName: 'Paris, Texas, US', lat: 33.66, lon: -95.55 }]);
+  await view.search('paris, texas, us');
+  assert.deepEqual(view.searches, Array(2).fill({ cityName: 'Paris, Texas, US', lat: 33.66, lon: -95.55 }));
 });
