@@ -11,6 +11,25 @@ interface WeatherRecord {
   humidity: number;
 }
 
+interface CurrentWeather extends WeatherRecord {
+  place?: string;
+  time: string;
+  feelsLikeF?: number;
+  highF?: number;
+  lowF?: number;
+  rainChance?: number;
+}
+
+interface ForecastDay extends WeatherRecord {
+  highF?: number;
+  lowF?: number;
+  rainChance?: number;
+  /** The forecast ends on this day, at this time. */
+  until?: string;
+}
+
+type CityWeather = [CurrentWeather, ...ForecastDay[]];
+
 interface LocationSuggestion {
   name: string;
   state?: string;
@@ -27,14 +46,23 @@ const feedbackEl = document.getElementById('search-feedback') as HTMLParagraphEl
 const suggestionsContainer = document.getElementById(
   'location-suggestions'
 ) as HTMLDivElement;
-const todayContainer = document.querySelector('#today') as HTMLDivElement;
-const forecastContainer = document.querySelector('#forecast') as HTMLDivElement;
-const searchHistoryContainer = document.getElementById('history') as HTMLDivElement;
+const results = document.getElementById('results') as HTMLDivElement;
+const todayCard = document.getElementById('today') as HTMLElement;
 const heading = document.getElementById('search-title') as HTMLHeadingElement;
+const whenEl = document.getElementById('today-when') as HTMLParagraphElement;
+const examples = document.getElementById('examples') as HTMLDivElement;
+const todayWeather = document.getElementById('today-weather') as HTMLDivElement;
 const weatherIcon = document.getElementById('weather-img') as HTMLImageElement;
 const tempEl = document.getElementById('temp') as HTMLParagraphElement;
-const windEl = document.getElementById('wind') as HTMLParagraphElement;
-const humidityEl = document.getElementById('humidity') as HTMLParagraphElement;
+const skyEl = document.getElementById('sky') as HTMLParagraphElement;
+const feelsLikeEl = document.getElementById('feels-like') as HTMLParagraphElement;
+const todayNote = document.getElementById('today-note') as HTMLParagraphElement;
+const todayDetails = document.getElementById('today-details') as HTMLDListElement;
+const loadingNote = document.getElementById('loading-note') as HTMLParagraphElement;
+const forecastContainer = document.getElementById('forecast') as HTMLElement;
+const searchHistoryContainer = document.getElementById('history') as HTMLDivElement;
+const historyEdit = document.getElementById('history-edit') as HTMLButtonElement;
+const historyMore = document.getElementById('history-more') as HTMLButtonElement;
 
 let latestSearch = 0;
 // Names removed from recent searches since the latest search began, so its reply can't bring one back.
@@ -59,14 +87,33 @@ const setFeedback = (
   feedbackEl.dataset.state = state;
 };
 
-const setLoading = (loading: boolean): void => {
-  searchButton.disabled = loading;
-  searchButton.textContent = loading ? 'Searching…' : 'Search';
-  searchInput.setAttribute('aria-busy', String(loading));
+const setSearching = (searching: boolean): void => {
+  searchButton.disabled = searching;
+  searchButton.textContent = searching ? 'Searching…' : 'Search';
+};
+
+// The old weather stays in place, dimmed, so it can't be taken for the new city's.
+let slowTimer: number | undefined;
+const showLoading = (city?: string): void => {
+  window.clearTimeout(slowTimer);
+  loadingNote.hidden = !city;
+  results.setAttribute('aria-busy', String(Boolean(city)));
+  if (!city) return;
+
+  loadingNote.textContent = `Loading ${city}…`;
+  // The free server sleeps when nobody visits, and takes up to a minute to wake.
+  slowTimer = window.setTimeout(() => {
+    loadingNote.textContent = 'Still loading. The server may be waking up, which can take a minute.';
+    setFeedback(loadingNote.textContent);
+  }, 6000);
 };
 
 const requestJson = async <T>(url: string, options?: RequestInit): Promise<T> => {
-  const response = await fetch(url, options);
+  const response = await fetch(url, options).catch((error) => {
+    throw new Error(error?.name === 'TimeoutError'
+      ? 'This took too long. Try again.'
+      : 'Could not reach the weather server. Check your internet connection and try again.');
+  });
   const payload = await response.json().catch(() => null);
 
   if (!response.ok) {
@@ -83,9 +130,10 @@ const requestJson = async <T>(url: string, options?: RequestInit): Promise<T> =>
 const fetchWeather = async (
   cityName: string,
   location?: Coordinates
-): Promise<WeatherRecord[]> => {
-  const weatherData = await requestJson<WeatherRecord[]>('/api/weather/', {
+): Promise<CityWeather> => {
+  const weatherData = await requestJson<CityWeather>('/api/weather/', {
     method: 'POST',
+    signal: AbortSignal.timeout(90_000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       cityName,
@@ -121,6 +169,9 @@ const parseHistoryEntry = (value: unknown, index: number): HistoryEntry[] => {
   if (typeof lat !== 'number' || Math.abs(lat) > 90 || typeof lon !== 'number' || Math.abs(lon) > 180) return [];
   return [{ ...item, location: { lat, lon } }];
 };
+
+// "howell" and "Howell" are one search, kept as it was first written.
+const sameCity = (name: string) => ({ cityName }: HistoryEntry): boolean => cityName.toLowerCase() === name.toLowerCase();
 
 let sessionHistory: HistoryEntry[] = [];
 let storageAvailable = true;
@@ -166,69 +217,92 @@ const fetchLocationSuggestions = async (
     { signal }
   );
 
-const renderCurrentWeather = (currentWeather: WeatherRecord): void => {
-  const { city, date, icon, iconDescription, tempF, windSpeed, humidity } =
-    currentWeather;
-
-  heading.textContent = `Today in ${city} · ${date}`;
-  weatherIcon.src = `https://openweathermap.org/img/wn/${icon}@2x.png`;
-  weatherIcon.alt = iconDescription;
-  weatherIcon.hidden = false;
-  heading.append(weatherIcon);
-
-  tempEl.textContent = `Temperature  ${Math.round(tempF)}°F`;
-  windEl.textContent = `Wind  ${Math.round(windSpeed)} mph`;
-  humidityEl.textContent = `Humidity  ${humidity}%`;
-
-  todayContainer.replaceChildren(heading, tempEl, windEl, humidityEl);
+const createText = (tag: string, className: string, text: string): HTMLElement => {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
+  return element;
 };
 
-const renderForecast = (forecast: WeatherRecord[]): void => {
-  forecastContainer.replaceChildren();
+// The provider's icon codes: a number for the sky, then d for day or n for night.
+const icons: Record<string, string> = {
+  '01d': 'clear-day', '01n': 'clear-night', '02d': 'partly-day', '02n': 'partly-night',
+  '03': 'cloud', '04': 'overcast', '09': 'shower', '10': 'rain', '11': 'storm', '13': 'snow', '50': 'fog',
+};
+const iconPath = (code = ''): string => `/icons/${icons[code] ?? icons[code.slice(0, 2)] ?? 'cloud'}.svg`;
+const degrees = (temp: number): string => `${Math.round(temp) || 0}°`; // "|| 0" turns -0 into 0
+const rainOrSnow = (icon = ''): string => (icon.startsWith('13') ? 'Snow' : 'Rain');
+// The provider says things like "light intensity shower rain".
+const inWords = (sky = ''): string => (sky.charAt(0).toUpperCase() + sky.slice(1)).replace(' intensity', '');
 
+const renderCurrentWeather = (now: CurrentWeather, label: string): void => {
+  const [name, ...region] = label.split(', ');
+  const temp = `${degrees(now.tempF)}F`;
+
+  heading.textContent = `Today in ${name}`;
+  whenEl.textContent = [region.join(', '), `${now.date}, ${now.time} local time`].filter(Boolean).join(' · ');
+  weatherIcon.src = iconPath(now.icon);
+  tempEl.textContent = temp;
+  skyEl.textContent = inWords(now.iconDescription);
+
+  feelsLikeEl.textContent = now.feelsLikeF === undefined ? '' : `Feels like ${degrees(now.feelsLikeF)}`;
+
+  const details = [['Wind', `${Math.round(now.windSpeed)} mph`], ['Humidity', `${now.humidity}%`]];
+  if (now.rainChance !== undefined) details.unshift([rainOrSnow(now.icon), `${now.rainChance}%`]);
+  if (now.highF !== undefined && now.lowF !== undefined) {
+    details.unshift(['High', degrees(now.highF)], ['Low', degrees(now.lowF)]);
+  }
+  todayNote.hidden = now.highF === undefined;
+  todayDetails.replaceChildren(...details.map(([term = '', value = '']) => {
+    const detail = document.createElement('div');
+    detail.append(createText('dt', '', term), createText('dd', '', value));
+    return detail;
+  }));
+
+  examples.hidden = true;
+  todayWeather.hidden = false;
+  results.dataset.state = 'ready';
+  document.title = `${temp} in ${name} · Weather Dashboard`;
+};
+
+const renderForecast = (forecast: ForecastDay[]): void => {
   if (!forecast.length) {
+    forecastContainer.replaceChildren();
     return;
   }
 
-  const headingCol = document.createElement('div');
-  const forecastHeading = document.createElement('h4');
-  headingCol.className = 'col-12';
-  forecastHeading.textContent = 'Next 5 Days';
-  headingCol.append(forecastHeading);
-  forecastContainer.append(headingCol);
-
-  forecast.forEach(renderForecastCard);
+  forecastContainer.replaceChildren(
+    createText('h3', 'section-label', `Next ${forecast.length} days`),
+    ...forecast.map(createForecastCard),
+    ...(forecast.length < 5 ? [createText('p', 'note', 'The free forecast reaches four days right now. The fifth comes later in the day.')] : [])
+  );
 };
 
-const renderForecastCard = (forecast: WeatherRecord): void => {
-  const { date, icon, iconDescription, tempF, windSpeed, humidity } = forecast;
-  const { col, cardTitle, iconEl, temp, wind, humidityText } =
-    createForecastCard();
-
-  cardTitle.textContent = date;
-  iconEl.src = `https://openweathermap.org/img/wn/${icon}@2x.png`;
-  iconEl.alt = iconDescription;
-  temp.textContent = `Temperature  ${Math.round(tempF)}°F`;
-  wind.textContent = `Wind  ${Math.round(windSpeed)} mph`;
-  humidityText.textContent = `Humidity  ${humidity}%`;
-
-  forecastContainer.append(col);
-};
+const shortHistory = 5;
+let allHistoryShown = false;
+let editingHistory = false;
 
 const renderSearchHistory = (historyList: HistoryEntry[]): void => {
   searchHistoryContainer.replaceChildren();
+  // The remove buttons stay out of the way until they are asked for.
+  editingHistory = editingHistory && historyList.length > 0;
+  historyEdit.hidden = !historyList.length;
+  historyEdit.textContent = editingHistory ? 'Done' : 'Edit';
+  searchHistoryContainer.dataset.editing = String(editingHistory);
+  historyMore.hidden = historyList.length <= shortHistory;
+  historyMore.textContent = allHistoryShown ? 'Show fewer' : `Show all ${historyList.length}`;
+  historyMore.setAttribute('aria-expanded', String(allHistoryShown));
 
   if (!historyList.length) {
-    const emptyState = document.createElement('p');
-    emptyState.className = 'text-center';
-    emptyState.textContent = 'Your recent searches will appear here.';
-    searchHistoryContainer.append(emptyState);
+    searchHistoryContainer.append(createText('p', 'history-empty', 'Your recent searches will appear here.'));
     return;
   }
 
   // Reopening a search refreshes its lifetime but keeps its row in place.
-  [...historyList].sort((a, b) => b.order - a.order).forEach(({ cityName }) => {
-    searchHistoryContainer.append(buildHistoryListItem(cityName));
+  [...historyList].sort((a, b) => b.order - a.order).forEach(({ cityName }, index) => {
+    const row = buildHistoryListItem(cityName);
+    row.hidden = !allHistoryShown && index >= shortHistory; // On a phone they are one row to swipe, and all show.
+    searchHistoryContainer.append(row);
   });
 };
 
@@ -291,6 +365,7 @@ const renderLocationSuggestions = (locations: LocationSuggestion[]): void => {
     const meta = document.createElement('span');
 
     button.type = 'button';
+    button.tabIndex = -1; // The arrow keys choose, and Tab goes on to the Search button.
     button.id = `location-suggestion-${index}`;
     button.className = 'location-suggestion';
     button.dataset.index = String(index);
@@ -355,49 +430,76 @@ const queueLocationSuggestions = (): void => {
   }, suggestionPause);
 };
 
+// On stacked layouts the results sit below the search panel, out of view.
+const revealResults = (): void => {
+  if (!window.matchMedia('(max-width: 991.98px)').matches) return;
+
+  searchInput.blur();
+  todayCard.scrollIntoView({ block: 'start' });
+};
+
+// `reopening` shows the last city again when the page opens. The visitor didn't ask for it, so it leaves
+// the search box, the recent searches and the place on the page alone.
 const runWeatherSearch = async (
   cityName: string,
-  location?: Coordinates
+  location?: Coordinates,
+  reopening = false
 ): Promise<void> => {
   const search = ++latestSearch;
   const cleanCity = cityName.trim();
 
   if (!cleanCity) {
-    setLoading(false);
+    setSearching(false);
+    showLoading();
     setFeedback('Enter a city name to search.', 'error');
     searchInput.focus();
     return;
   }
 
-  hideSuggestions();
+  if (!reopening) {
+    hideSuggestions();
+    setSearching(true);
+    setFeedback(`Loading weather for ${cleanCity}…`);
+  }
   suggestionPause = firstPause;
   removedWhileLoading.clear();
   const submitted = searchInput.value;
-  setLoading(true);
-  setFeedback(`Loading weather for ${cleanCity}…`);
+  showLoading(cleanCity);
 
   try {
-    const weatherData = await fetchWeather(cleanCity, location);
+    const [now, ...days] = await fetchWeather(cleanCity, location);
     if (search !== latestSearch) return;
-    renderCurrentWeather(weatherData[0]);
-    renderForecast(weatherData.slice(1, 6));
+    renderCurrentWeather(now, location ? cleanCity : now.place ?? now.city);
+    renderForecast(days);
+    if (reopening) {
+      setFeedback();
+      return;
+    }
     const recent = readHistory();
-    const previous = recent.find(item => item.cityName === cleanCity);
+    const previous = recent.find(sameCity(cleanCity));
     const order = previous?.order ?? Math.max(-1, ...recent.map(item => item.order)) + 1;
-    const entry = { cityName: cleanCity, order, ...(location && { location: { lat: location.lat, lon: location.lon } }) };
-    if (!removedWhileLoading.has(cleanCity)) {
-      saveHistory([...recent.filter(item => item.cityName !== cleanCity), entry]);
+    const entry = { cityName: previous?.cityName ?? cleanCity, order, ...(location && { location: { lat: location.lat, lon: location.lon } }) };
+    if (!removedWhileLoading.has(cleanCity.toLowerCase())) {
+      saveHistory([...recent.filter(item => !sameCity(cleanCity)(item)), entry]);
     }
     setFeedback(`Weather updated for ${cleanCity}.`, 'success');
     // Leave the box alone if something else was typed while the weather loaded.
-    if (searchInput.value === submitted) searchInput.value = cleanCity;
+    if (searchInput.value === submitted) {
+      searchInput.value = cleanCity;
+      revealResults();
+    }
   } catch (error) {
     if (search !== latestSearch) return;
     const message =
       error instanceof Error ? error.message : 'Unable to load weather right now.';
     setFeedback(message, 'error');
+    // After a tap on a recent search, the message can be out of view on a phone.
+    if (!reopening) feedbackEl.scrollIntoView({ block: 'nearest' });
   } finally {
-    if (search === latestSearch) setLoading(false);
+    if (search === latestSearch) {
+      setSearching(false);
+      showLoading();
+    }
   }
 };
 
@@ -409,35 +511,44 @@ const selectLocationSuggestion = async (index: number): Promise<void> => {
   await runWeatherSearch(location.label, location);
 };
 
-const createForecastCard = () => {
-  const col = document.createElement('div');
-  const card = document.createElement('article');
-  const cardBody = document.createElement('div');
-  const cardTitle = document.createElement('h5');
-  const iconEl = document.createElement('img');
-  const temp = document.createElement('p');
-  const wind = document.createElement('p');
-  const humidityText = document.createElement('p');
+const createForecastCard = (day: ForecastDay): HTMLElement => {
+  const card = createText('article', 'forecast-card', '');
+  const icon = document.createElement('img');
+  const temps = createText('p', 'forecast-card__temps', '');
 
-  col.className = 'col-auto';
-  card.className = 'forecast-card card';
-  cardBody.className = 'card-body';
-  cardTitle.className = 'card-title';
-  temp.className = 'card-text';
-  wind.className = 'card-text';
-  humidityText.className = 'card-text';
+  icon.src = iconPath(day.icon);
+  icon.alt = '';
+  icon.width = 56;
+  icon.height = 56;
 
-  cardBody.append(cardTitle, iconEl, temp, wind, humidityText);
-  card.append(cardBody);
-  col.append(card);
+  if (day.highF !== undefined && day.lowF !== undefined) {
+    temps.append(
+      createText('span', 'visually-hidden', 'High '),
+      createText('strong', '', degrees(day.highF)),
+      createText('span', 'forecast-card__low', ` low ${degrees(day.lowF)}`)
+    );
+  } else {
+    temps.append(createText('strong', '', degrees(day.tempF)));
+  }
 
-  return { col, cardTitle, iconEl, temp, wind, humidityText };
+  card.append(
+    createText('h4', 'forecast-card__date', day.date),
+    icon,
+    createText('p', 'forecast-card__sky', inWords(day.iconDescription)),
+    temps
+  );
+  if (day.rainChance !== undefined) {
+    card.append(createText('p', 'forecast-card__rain', `${rainOrSnow(day.icon)} ${day.rainChance}%`));
+  } else if (day.until) {
+    card.append(createText('p', 'forecast-card__until', `At ${day.until}, where the forecast ends`));
+  }
+  return card;
 };
 
 const createHistoryButton = (city: string): HTMLButtonElement => {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'history-btn btn col-10';
+  button.className = 'history-btn btn';
   button.dataset.cityName = city;
   button.textContent = city;
   return button;
@@ -446,7 +557,7 @@ const createHistoryButton = (city: string): HTMLButtonElement => {
 const createDeleteButton = (city: string): HTMLButtonElement => {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'fas fa-trash-alt delete-city btn col-2';
+  button.className = 'delete-city btn';
   button.dataset.cityName = city;
   button.setAttribute('aria-label', `Remove ${city} from search history`);
   return button;
@@ -454,14 +565,17 @@ const createDeleteButton = (city: string): HTMLButtonElement => {
 
 const buildHistoryListItem = (city: string): HTMLDivElement => {
   const historyDiv = document.createElement('div');
-  historyDiv.className = 'display-flex gap-2 m-1';
+  historyDiv.className = 'history-row';
   historyDiv.append(createHistoryButton(city), createDeleteButton(city));
   return historyDiv;
 };
 
 const handleSearchFormSubmit = async (event: SubmitEvent): Promise<void> => {
   event.preventDefault();
-  await runWeatherSearch(searchInput.value);
+  // A place picked before is named in full in the box, so go to that same spot again.
+  const city = searchInput.value.trim();
+  const saved = readHistory().find(sameCity(city));
+  await runWeatherSearch(saved?.cityName ?? city, saved?.location);
 };
 
 const handleSearchHistoryClick = async (event: MouseEvent): Promise<void> => {
@@ -489,7 +603,7 @@ const handleDeleteHistoryClick = (event: MouseEvent): void => {
   event.stopPropagation();
   const name = deleteButton.dataset.cityName;
   if (!name) return;
-  removedWhileLoading.add(name);
+  removedWhileLoading.add(name.toLowerCase());
   const removeButtons = () => searchHistoryContainer.querySelectorAll<HTMLButtonElement>('.delete-city');
   const focusIndex = event.detail === 0 ? Array.from(removeButtons()).indexOf(deleteButton) : -1;
   if (saveHistory(readHistory().filter(entry => entry.cityName !== name))) {
@@ -532,6 +646,8 @@ searchInput.addEventListener('keydown', (event) => {
   }
 });
 
+searchInput.addEventListener('blur', hideSuggestions);
+
 suggestionsContainer.addEventListener('mousedown', (event) => {
   event.preventDefault();
 });
@@ -554,6 +670,23 @@ searchHistoryContainer.addEventListener('click', (event) => {
   handleDeleteHistoryClick(event);
 });
 
+historyEdit.addEventListener('click', () => {
+  editingHistory = !editingHistory;
+  renderSearchHistory(sessionHistory);
+});
+
+historyMore.addEventListener('click', () => {
+  allHistoryShown = !allHistoryShown;
+  renderSearchHistory(sessionHistory);
+});
+
+examples.addEventListener('click', (event) => {
+  const target = event.target;
+  if (target instanceof HTMLElement && target.closest('.example-city')) {
+    void runWeatherSearch(target.textContent ?? '');
+  }
+});
+
 document.addEventListener('click', (event) => {
   const target = event.target;
   if (!(target instanceof Node)) return;
@@ -564,3 +697,8 @@ document.addEventListener('click', (event) => {
 });
 
 renderSearchHistory(readHistory());
+
+document.addEventListener('DOMContentLoaded', () => {
+  const [last] = sessionHistory.slice(-1);
+  if (last) void runWeatherSearch(last.cityName, last.location, true);
+});

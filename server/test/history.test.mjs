@@ -38,6 +38,7 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
   function createElement() {
     const node = new Element();
     node.focus = () => { focused = node; };
+    node.blur = () => { if (focused === node) focused = undefined; };
     return node;
   }
   function element(id) {
@@ -46,8 +47,9 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
   }
   const requests = [];
   const searches = [];
+  const events = {};
   const document = {
-    getElementById: element, querySelector: element, createElement, addEventListener() {},
+    getElementById: element, createElement, addEventListener: (name, handler) => { events[name] = handler; },
   };
   const timers = new Map();
   let now = 0;
@@ -56,10 +58,11 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
     get localStorage() { return storage(); },
     setTimeout(work, ms) { timers.set(++timerId, { work, due: now + ms }); return timerId; },
     clearTimeout(id) { timers.delete(id); },
+    matchMedia: () => ({ matches: false }),
   };
   const context = {
     exports: {}, require(id) { assert.ok(id.endsWith('.css')); }, window, document,
-    HTMLElement: Element, AbortController, DOMException, get localStorage() { return storage(); },
+    HTMLElement: Element, AbortController, AbortSignal, DOMException, get localStorage() { return storage(); },
     fetch: async (path, options) => {
       requests.push(path);
       if (path.startsWith('/api/weather/locations')) return suggest(options.signal);
@@ -73,6 +76,8 @@ function page(storage, suggest = async () => Response.json([]), forecast = () =>
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const rows = () => element('history').children.filter(row => row.children.length);
   return {
+    element, title: () => document.title,
+    async open() { events.DOMContentLoaded(); await settle(); },
     loading: () => element('search-button').disabled,
     heading: () => element('search-title').textContent,
     input: () => element('search-input').value,
@@ -404,4 +409,169 @@ test('options that no longer match the typed text cannot be picked', async () =>
   await narrowed.key('ArrowDown');
   await narrowed.key('Enter');
   assert.deepEqual(narrowed.searches, [{ cityName: 'Detroit, US', lat: 42, lon: -83 }]);
+});
+
+const now = (city, more = {}) => ({
+  city, date: 'Tue, Dec 29', time: '3:10 PM', icon: '04d', iconDescription: 'overcast clouds', tempF: 35.6, windSpeed: 6, humidity: 58, ...more,
+});
+
+test('opening the page shows the last city again without touching the box or the list', async () => {
+  const saved = JSON.stringify([
+    { cityName: 'Detroit', order: 1 }, { cityName: 'Paris, Texas, US', order: 0, location: { lat: 33.66, lon: -95.55 } },
+  ]);
+  const view = page(browserStorage(saved), undefined, () => Response.json([now('Paris')]));
+  await view.open();
+  assert.deepEqual(view.searches, [{ cityName: 'Paris, Texas, US', lat: 33.66, lon: -95.55 }], 'the one opened last');
+  assert.equal(view.heading(), 'Today in Paris');
+  assert.deepEqual([view.input(), view.feedback()], ['', '']);
+  assert.deepEqual(view.names(), ['Detroit', 'Paris, Texas, US']);
+
+  const firstVisit = page(browserStorage());
+  await firstVisit.open();
+  assert.deepEqual(firstVisit.requests, [], 'a first visit costs no weather calls');
+});
+
+test('a search can start while the last city is still loading, and wins', async () => {
+  const waiting = new Map();
+  const view = page(browserStorage(JSON.stringify(['Detroit'])), undefined, ({ cityName }) =>
+    new Promise(resolve => waiting.set(cityName, () => resolve(Response.json([now(cityName)])))));
+  await view.open();
+  assert.ok(!view.loading(), 'the Search button stays usable');
+  await view.search('Howell');
+  waiting.get('Howell')();
+  await view.settle();
+  waiting.get('Detroit')();
+  await view.settle();
+  assert.equal(view.heading(), 'Today in Howell');
+});
+
+test('the weather names the place that was searched, not a district of it', async () => {
+  const view = page(browserStorage(), undefined, () => Response.json([now('Chiyoda', { place: 'Tokyo, JP' })]));
+  await view.search('tokyo');
+  assert.equal(view.heading(), 'Today in Tokyo');
+  assert.equal(view.element('today-when').textContent, 'JP · Tue, Dec 29, 3:10 PM local time');
+  assert.equal(view.element('temp').textContent, '36°F');
+  assert.equal(view.element('sky').textContent, 'Overcast clouds');
+  assert.equal(view.title(), '36°F in Tokyo · Weather Dashboard');
+});
+
+test('a day card shows only what the forecast really has', async () => {
+  const text = (node) => [node.textContent, ...node.children.map(text)].join('').replace(/\s+/g, ' ');
+  const days = [
+    now('Howell', { icon: '13d', highF: 34.4, lowF: 21.6, rainChance: 85 }),
+    now('Howell', { icon: '10d', iconDescription: 'light intensity shower rain', highF: 40, lowF: 0, rainChance: 0 }),
+    now('Howell', { until: '1 PM' }),
+  ];
+  const view = page(browserStorage(), undefined, () => Response.json([now('Howell'), ...days]));
+  await view.search('Howell');
+  const cards = view.element('forecast').querySelectorAll('.forecast-card').map(text);
+  assert.match(cards[0], /High 34° low 22°Snow 85%$/);
+  assert.match(cards[1], /Light shower rainHigh 40° low 0°Rain 0%$/);
+  assert.match(cards[2], /Overcast clouds36°At 1 PM, where the forecast ends$/);
+  assert.equal(cards.length, 3);
+  assert.match(text(view.element('forecast')), /^Next 3 days/);
+});
+
+test('today shows high, low and rain only while there is something left of today', async () => {
+  const facts = (view) => view.element('today-details').children.map(({ children: [term, value] }) => `${term.textContent} ${value.textContent}`);
+  const day = page(browserStorage(), undefined, () => Response.json([now('Howell', { highF: 35.6, lowF: -0.4, rainChance: 20, feelsLikeF: 29.6 })]));
+  await day.search('Howell');
+  assert.deepEqual(facts(day), ['High 36°', 'Low 0°', 'Rain 20%', 'Wind 6 mph', 'Humidity 58%']);
+  assert.equal(day.element('feels-like').textContent, 'Feels like 30°');
+  assert.equal(day.element('today-note').hidden, false);
+  const night = page(browserStorage(), undefined, () => Response.json([now('Howell')]));
+  await night.search('Howell');
+  assert.deepEqual(facts(night), ['Wind 6 mph', 'Humidity 58%']);
+  assert.equal(night.element('today-note').hidden, true);
+});
+
+test('fewer than five days say why, five days need no words', async () => {
+  for (const [count, note] of [[4, true], [5, false]]) {
+    const view = page(browserStorage(), undefined, () => Response.json([now('Howell'), ...Array(count).fill(now('Howell'))]));
+    await view.search('Howell');
+    const notes = view.element('forecast').querySelectorAll('.note').map((one) => one.textContent);
+    assert.equal(notes.length === 1 && /four days/.test(notes[0]), note);
+  }
+});
+
+test('the remove buttons show on request and step back when the list is empty', async () => {
+  const view = page(browserStorage(JSON.stringify(['Howell'])));
+  const edit = view.element('history-edit');
+  const state = () => [edit.hidden, edit.textContent, view.element('history').dataset.editing];
+  assert.deepEqual(state(), [false, 'Edit', 'false']);
+  edit.handlers.click();
+  assert.deepEqual(state(), [false, 'Done', 'true']);
+  await view.click(0, 1);
+  assert.deepEqual(state(), [true, 'Edit', 'false']);
+});
+
+test('without a connection or after a long wait the message says so', async () => {
+  for (const [name, message] of [['TypeError', /internet connection/], ['TimeoutError', /took too long/]]) {
+    const view = page(browserStorage(), undefined, () => { throw Object.assign(new Error('Failed to fetch'), { name }); });
+    await view.search('Howell');
+    assert.match(view.feedback(), message);
+    assert.equal(view.loading(), false);
+    assert.equal(view.element('loading-note').hidden, true);
+  }
+});
+
+test('a slow answer says the server may be waking up', async () => {
+  const held = heldForecast();
+  const view = page(browserStorage(), undefined, held.forecast);
+  await view.search('Howell');
+  assert.equal(view.element('loading-note').textContent, 'Loading Howell…');
+  await view.pause(6000);
+  assert.match(view.feedback(), /waking up/);
+  held.answer();
+  await view.settle();
+  assert.equal(view.element('loading-note').hidden, true);
+  assert.equal(view.feedback(), 'Weather updated for Howell.');
+});
+
+test('five recent searches show at once, the rest on request', async () => {
+  const names = Array.from({ length: 7 }, (_, i) => 'Town ' + i);
+  const view = page(browserStorage(JSON.stringify(names)));
+  const shown = () => view.element('history').children.filter(row => !row.hidden).length;
+  const more = view.element('history-more');
+  assert.deepEqual([shown(), more.hidden, more.textContent], [5, false, 'Show all 7']);
+  more.handlers.click();
+  assert.deepEqual([shown(), more.textContent], [7, 'Show fewer']);
+  more.handlers.click();
+  await view.click(0, 1);
+  await view.click(0, 1);
+  assert.deepEqual([shown(), more.hidden], [5, true]);
+});
+
+test('a city is saved once, whatever the capitals', async () => {
+  const storage = browserStorage();
+  const view = page(storage);
+  for (const name of ['Howell', 'Detroit', 'howell', 'HOWELL ']) await view.search(name);
+  assert.deepEqual(view.names(), ['Detroit', 'Howell'], 'one entry, as first written, in its place');
+  assert.deepEqual(page(storage).names(), ['Detroit', 'Howell'], 'also after a reload');
+
+  const example = page(browserStorage(JSON.stringify(['tokyo'])));
+  const button = Object.assign(new Element(), { className: 'example-city', textContent: 'Tokyo' });
+  example.element('examples').handlers.click({ target: button });
+  await example.settle();
+  assert.deepEqual(example.names(), ['tokyo']);
+
+  const both = page(browserStorage(JSON.stringify(['howell', 'Detroit', 'Howell'])));
+  await both.search('howell');
+  assert.equal(both.names().length, 2, 'two entries from before become one');
+
+  const held = heldForecast();
+  const removed = page(browserStorage(JSON.stringify(['tokyo'])), undefined, held.forecast);
+  removed.element('examples').handlers.click({ target: button });
+  await removed.click(0, 1);
+  held.answer();
+  await removed.settle();
+  assert.deepEqual(removed.names(), [], 'removed while it loads stays removed');
+});
+
+test('searching the full name of a saved place goes to that same spot', async () => {
+  const saved = JSON.stringify([{ cityName: 'Paris, Texas, US', order: 0, location: { lat: 33.66, lon: -95.55 } }]);
+  const view = page(browserStorage(saved));
+  await view.search('Paris, Texas, US ');
+  await view.search('paris, texas, us');
+  assert.deepEqual(view.searches, Array(2).fill({ cityName: 'Paris, Texas, US', lat: 33.66, lon: -95.55 }));
 });

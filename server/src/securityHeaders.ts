@@ -2,9 +2,9 @@ import type { RequestHandler } from 'express';
 
 const policy = [
   "default-src 'self'",
-  "style-src 'self' https://fonts.googleapis.com https://use.fontawesome.com",
-  "font-src 'self' https://fonts.gstatic.com https://use.fontawesome.com",
-  "img-src 'self' https://openweathermap.org",
+  "style-src 'self' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self'",
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'none'",

@@ -54,7 +54,7 @@ router.post('/', limitPerMinute(30), async (req, res) => {
 
 const weatherError: ErrorRequestHandler = (error, _req, res, _next) => {
   if (error instanceof CityNotFoundError) {
-    res.status(502).json({ message: 'City not found.' });
+    res.status(404).json({ message: 'No city found with that name. Check the spelling, or add a state or country, like Howell, MI.' });
     return;
   }
   if (error instanceof LookupBusyError) {

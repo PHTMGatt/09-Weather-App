@@ -27,5 +27,5 @@ check "unknown api is not a 5xx" "/api/nope" 404
 spot=$(printf '{"lat":%d.%04d,"lon":-%d.%04d}' $((38 + RANDOM % 3)) $((RANDOM % 10000)) $((89 + RANDOM % 6)) $((RANDOM % 10000)))
 get "/api/weather/" -H 'Content-Type: application/json' -d "$spot"
 days=$(grep -oE '"tempF":-?[0-9]' <<<"$body" | wc -l | tr -d ' ')
-if [ "$code" = 200 ] && [ "$days" = 6 ]; then pass "a new weather search"; else bad "a new weather search" "$days of 6 days; want 200 with 6"; fi
+if [ "$code" = 200 ] && { [ "$days" = 6 ] || [ "$days" = 5 ]; }; then pass "a new weather search"; else bad "a new weather search" "$days days; want 200 with today and four or five more"; fi
 exit $fail

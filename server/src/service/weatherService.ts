@@ -23,6 +23,7 @@ export interface LocationSuggestion extends Coordinates {
 
 interface OpenWeatherForecastItem {
   dt_txt: string;
+  pop?: number;
   main: {
     temp: number;
     humidity: number;
@@ -37,10 +38,6 @@ interface OpenWeatherForecastItem {
 }
 
 interface OpenWeatherForecastResponse {
-  city: {
-    name: string;
-    timezone?: number;
-  };
   list: OpenWeatherForecastItem[];
 }
 
@@ -50,6 +47,7 @@ interface OpenWeatherCurrentResponse {
   timezone: number;
   main: {
     temp: number;
+    feels_like?: number;
     humidity: number;
   };
   weather: Array<{
@@ -61,7 +59,8 @@ interface OpenWeatherCurrentResponse {
   };
 }
 
-const numbers = (...values: unknown[]): boolean => values.every(Number.isFinite);
+const isNumber = (value: unknown): value is number => Number.isFinite(value);
+const numbers = (...values: unknown[]): boolean => values.every(isNumber);
 
 // An incomplete answer must fail the lookup. Returned as if it were fine, it would also be cached.
 const isLocation = (place?: Partial<GeocodeLocation>): boolean =>
@@ -70,7 +69,7 @@ const isLocation = (place?: Partial<GeocodeLocation>): boolean =>
 const hasConditions = (item?: OpenWeatherForecastItem | OpenWeatherCurrentResponse): boolean =>
   Boolean(item?.weather?.[0]) && numbers(item?.main?.temp, item?.main?.humidity, item?.wind?.speed);
 
-class Weather {
+interface Weather {
   city: string;
   date: string;
   icon: string;
@@ -78,25 +77,33 @@ class Weather {
   tempF: number;
   windSpeed: number;
   humidity: number;
-
-  constructor(
-    city: string,
-    date: string,
-    icon: string,
-    iconDescription: string,
-    tempF: number,
-    windSpeed: number,
-    humidity: number
-  ) {
-    this.city = city;
-    this.date = date;
-    this.icon = icon;
-    this.iconDescription = iconDescription;
-    this.tempF = tempF;
-    this.windSpeed = windSpeed;
-    this.humidity = humidity;
-  }
 }
+
+/** What it is like there now. High, low and rain are for the rest of today, and left out when little is left of it. */
+interface CurrentWeather extends Weather {
+  /** The place that was searched, such as "Tokyo, JP". The provider's own `city` can be a district of it. */
+  place?: string;
+  time: string;
+  feelsLikeF?: number;
+  highF?: number;
+  lowF?: number;
+  rainChance?: number;
+}
+
+/**
+ * A day after today. The sky, temperature, wind and humidity are for midday, with the day's high, low and chance of rain.
+ * When the forecast ends before that day's afternoon, they are its last reading, taken at `until`, and the rest is left out.
+ */
+interface ForecastDay extends Weather {
+  highF?: number;
+  lowF?: number;
+  rainChance?: number;
+  until?: string;
+}
+
+type CityWeather = [CurrentWeather, ...ForecastDay[]];
+
+const DAY = 86400;
 
 class WeatherService {
   private readonly baseURL = 'https://api.openweathermap.org';
@@ -108,7 +115,7 @@ class WeatherService {
     'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY',
     'DC',
   ]);
-  private weather = new LookupCache<Weather[]>();
+  private weather = new LookupCache<CityWeather>();
   private suggestions = new LookupCache<LocationSuggestion[]>();
 
   private get apiKey(): string {
@@ -171,17 +178,24 @@ class WeatherService {
     return data;
   }
 
-  private async fetchLocationData(query: string, visitor: string): Promise<GeocodeLocation> {
-    const data = await this.fetchLocations(query, visitor);
-    if (data.length === 0) throw new CityNotFoundError();
+  private async findCity(location: string, visitor: string): Promise<GeocodeLocation> {
+    const [found] = await this.fetchLocations(this.buildGeocodeQuery(location), visitor);
+    if (found) return found;
 
-    return data[0];
+    // "Howell MI", typed without the comma.
+    const [, city, state] = location.match(/^([^,]+) ([a-z]{2})$/i) ?? [];
+    if (!city || !state || !this.usStateCodes.has(state.toUpperCase())) throw new CityNotFoundError();
+    return this.findCity(this.normalizeGeocodeLocation(`${city},${state}`), visitor);
+  }
+
+  private placeLabel({ name, state, country }: GeocodeLocation): string {
+    return [name, state, country].filter(Boolean).join(', ');
   }
 
   private async fetchWeatherData(
     coordinates: Coordinates,
     visitor: string
-  ): Promise<Weather[]> {
+  ): Promise<CityWeather> {
     const [currentData, forecastData] = await Promise.all([
       this.fetchJson<OpenWeatherCurrentResponse>(
         this.buildCurrentWeatherQuery(coordinates), visitor
@@ -195,19 +209,32 @@ class WeatherService {
       throw new Error('Weather provider returned incomplete current conditions.');
     }
 
-    // The forecast covers 120 hours in steps of three, so a whole one always has five middays.
-    const middays = forecastData.list?.filter((item) => item?.dt_txt?.includes('12:00:00')).slice(0, 5);
-    if (!forecastData.city?.name || middays?.length !== 5 || !middays.every(hasConditions)) {
+    const timezoneOffset = currentData.timezone;
+    const localDay = (timestamp: number) => Math.floor((timestamp + timezoneOffset) / DAY);
+    const steps = forecastData.list;
+    if (!Array.isArray(steps) || !steps.every((step) => hasConditions(step) && isNumber(this.toTimestamp(step.dt_txt)))) {
       throw new Error('Weather provider returned incomplete forecast data.');
     }
 
-    const currentWeather = this.parseCurrentWeather(currentData);
-    return this.buildForecastArray(currentWeather, middays, forecastData.city.timezone ?? currentData.timezone);
+    // One rule for every city, in its own time: what is left of today belongs to today, then come the next five days.
+    const today = localDay(currentData.dt);
+    const stepsOf = (day: number) => steps.filter((step) => localDay(this.toTimestamp(step.dt_txt)) === day);
+    // The forecast ends 120 hours from now, so the fifth day is often cut short. A lone reading around midnight is not a day.
+    const days = [1, 2, 3, 4, 5].map((ahead) => stepsOf(today + ahead))
+      .filter((day) => day.some((step) => this.localHour(step, timezoneOffset) >= 3));
+    if (days.length < 4) throw new Error('Weather provider returned too few days.');
+
+    const now = this.parseCurrentWeather(currentData, stepsOf(today));
+    return [now, ...days.map((day) => this.parseDay(now.city, day, timezoneOffset))];
   }
 
-  private formatDate(value: string, timezoneOffset: number): string {
-    const timestamp = Date.parse(value.replace(' ', 'T') + 'Z') / 1000;
-    return Number.isNaN(timestamp) ? value : this.formatLocalDate(timestamp, timezoneOffset);
+  // The provider's dt_txt is UTC, without saying so.
+  private toTimestamp(value?: string): number {
+    return Date.parse(`${value?.replace(' ', 'T')}Z`) / 1000;
+  }
+
+  private localHour(step: OpenWeatherForecastItem, timezoneOffset: number): number {
+    return ((((this.toTimestamp(step.dt_txt) + timezoneOffset) % DAY) + DAY) % DAY) / 3600;
   }
 
   private formatLocalDate(timestamp: number, timezoneOffset: number): string {
@@ -221,40 +248,60 @@ class WeatherService {
     });
   }
 
-  private parseCurrentWeather(response: OpenWeatherCurrentResponse): Weather {
-    return new Weather(
-      response.name,
-      this.formatLocalDate(response.dt, response.timezone),
-      response.weather[0]?.icon || '01d',
-      response.weather[0]?.description || 'Weather conditions',
-      response.main.temp,
-      response.wind.speed,
-      response.main.humidity
-    );
+  private formatLocalTime(timestamp: number, timezoneOffset: number): string {
+    return new Date((timestamp + timezoneOffset) * 1000)
+      .toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
   }
 
-  private buildForecastArray(
-    currentWeather: Weather,
-    weatherData: OpenWeatherForecastItem[],
-    timezoneOffset: number
-  ): Weather[] {
-    const forecastArray = [currentWeather];
+  private range(steps: OpenWeatherForecastItem[], ...more: number[]) {
+    const temps = [...steps.map((step) => step.main.temp), ...more];
+    const chances = steps.map((step) => step.pop).filter(isNumber);
+    return {
+      highF: Math.max(...temps),
+      lowF: Math.min(...temps),
+      ...(chances.length > 0 && { rainChance: Math.round(Math.max(...chances) * 100) }),
+    };
+  }
 
-    weatherData.forEach((data) => {
-      forecastArray.push(
-        new Weather(
-          currentWeather.city,
-          this.formatDate(data.dt_txt, timezoneOffset),
-          data.weather[0]?.icon || '01d',
-          data.weather[0]?.description || 'Weather conditions',
-          data.main.temp,
-          data.wind.speed,
-          data.main.humidity
-        )
-      );
-    });
+  private parseCurrentWeather(response: OpenWeatherCurrentResponse, restOfToday: OpenWeatherForecastItem[]): CurrentWeather {
+    const { temp, feels_like: feelsLikeF, humidity } = response.main;
+    return {
+      city: response.name,
+      date: this.formatLocalDate(response.dt, response.timezone),
+      time: this.formatLocalTime(response.dt, response.timezone),
+      icon: response.weather[0]?.icon || '01d',
+      iconDescription: response.weather[0]?.description || 'Weather conditions',
+      tempF: temp,
+      ...(isNumber(feelsLikeF) && { feelsLikeF }),
+      windSpeed: response.wind.speed,
+      humidity,
+      ...(restOfToday.length > 0 && this.range(restOfToday, temp)),
+    };
+  }
 
-    return forecastArray;
+  private parseDay(city: string, steps: OpenWeatherForecastItem[], timezoneOffset: number): ForecastDay {
+    // Without the afternoon the warmest hours are missing, and a day's high would be a guess.
+    const whole = steps.some((step) => this.localHour(step, timezoneOffset) >= 13.5);
+    // Steps are three hours apart, so exactly one a day falls within 90 minutes of local noon.
+    const shown = whole
+      ? steps.find((step) => {
+        const hour = this.localHour(step, timezoneOffset);
+        return hour >= 10.5 && hour < 13.5;
+      })
+      : steps.at(-1);
+    if (!shown) throw new Error('Weather provider returned a day without its midday.');
+
+    const timestamp = this.toTimestamp(shown.dt_txt);
+    return {
+      city,
+      date: this.formatLocalDate(timestamp, timezoneOffset),
+      icon: shown.weather[0]?.icon || '01d',
+      iconDescription: shown.weather[0]?.description || 'Weather conditions',
+      tempF: shown.main.temp,
+      windSpeed: shown.wind.speed,
+      humidity: shown.main.humidity,
+      ...(whole ? this.range(steps) : { until: this.formatLocalTime(timestamp, timezoneOffset).replace(':00', '') }),
+    };
   }
 
   // `visitor` pays for the calls a lookup really makes (see callBudget.ts).
@@ -279,10 +326,7 @@ class WeatherService {
 
     return locations
       .map((location) => {
-        const details = [location.name, location.state, location.country].filter(
-          Boolean
-        ) as string[];
-        const label = details.join(', ');
+        const label = this.placeLabel(location);
 
         const suggestion: LocationSuggestion = {
           name: location.name,
@@ -299,9 +343,9 @@ class WeatherService {
         return suggestion;
       })
       .filter((location) => {
-        const key = `${location.label}|${location.lat.toFixed(3)}|${location.lon.toFixed(3)}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
+        // The provider can list one city twice, a few streets apart. Nobody could tell the two lines apart.
+        if (seen.has(location.label)) return false;
+        seen.add(location.label);
         return true;
       });
   }
@@ -310,7 +354,7 @@ class WeatherService {
     lat: number,
     lon: number,
     visitor: string
-  ): Promise<Weather[]> {
+  ): Promise<CityWeather> {
     this.ensureConfigured();
 
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
@@ -320,7 +364,7 @@ class WeatherService {
     return this.weather.get(`coords:${lat},${lon}`, visitor, () => this.fetchWeatherData({ lat, lon }, visitor));
   }
 
-  async getWeatherForCity(city: string, visitor: string): Promise<Weather[]> {
+  async getWeatherForCity(city: string, visitor: string): Promise<CityWeather> {
     this.ensureConfigured();
 
     const cleanCity = city?.trim();
@@ -330,8 +374,9 @@ class WeatherService {
 
     const location = this.normalizeGeocodeLocation(cleanCity);
     return this.weather.get(`city:${location.toLowerCase()}`, visitor, async () => {
-      const coordinates = await this.fetchLocationData(this.buildGeocodeQuery(location), visitor);
-      return this.fetchWeatherData(coordinates, visitor);
+      const found = await this.findCity(location, visitor);
+      const [now, ...days] = await this.fetchWeatherData(found, visitor);
+      return [{ ...now, place: this.placeLabel(found) }, ...days];
     });
   }
 }
